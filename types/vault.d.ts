@@ -426,3 +426,81 @@ export interface ColdVaultClient {
   getLoadedState(): ColdVaultLoadedState;
   dispose(): void;
 }
+
+export interface ColdFishThawFlag {
+  schemaVersion: 1;
+  sourceUuid: string;
+  sourceModuleId: string;
+  sourceCollection: string;
+  snapshotId: string;
+  contentHash: string | null;
+  thawedAt: string;
+  role: "root" | "dependency";
+  rootSourceUuid: string;
+}
+
+export type ThawReuseMode = "all" | "deps" | "none";
+
+export interface ThawOptions {
+  snapshotId?: string | null;
+  reuseExisting?: ThawReuseMode;
+  allowMissingDeps?: boolean;
+  folderId?: string | null;
+  openSheet?: boolean;
+}
+
+export interface ThawPlanNode {
+  uuid: string;
+  collection: string;
+  documentType: string;
+  name: string;
+  action: "create" | "reuse";
+  existingWorldUuid: string | null;
+  isRoot: boolean;
+}
+
+export interface ThawPlan {
+  snapshotId: string;
+  rootUuid: string;
+  targetModuleId: string;
+  nodes: ThawPlanNode[];
+  createCount: number;
+  reuseCount: number;
+  missing: string[];
+  cycles: string[][];
+  externalUuids: string[];
+  unsupportedTypes: string[];
+}
+
+export interface ThawDocumentSummary {
+  sourceUuid: string;
+  worldUuid: string;
+  worldId: string;
+  documentType: string;
+  name: string;
+  action: "created" | "reused";
+  updatedForCycle?: boolean;
+}
+
+export interface ThawResult {
+  snapshotId: string;
+  rootSourceUuid: string;
+  rootWorldUuid: string;
+  rootDocument: unknown;
+  documents: ThawDocumentSummary[];
+  createdCount: number;
+  reusedCount: number;
+  cyclePatchedCount: number;
+  externalUuids: string[];
+  missing: string[];
+  warnings: string[];
+}
+
+export interface ColdThawer {
+  planThaw(uuid: string, options?: ThawOptions): Promise<ThawPlan>;
+  thawEntry(uuid: string, options?: ThawOptions): Promise<ThawResult>;
+  findExistingWorldDocument(
+    sourceUuid: string,
+    documentType: string,
+  ): { uuid: string; id: string; document: unknown } | null;
+}

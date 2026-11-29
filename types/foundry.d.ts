@@ -6,6 +6,9 @@ import type {
   ColdIndexEntry,
   ColdPreviewModel,
   LruCacheStats,
+  ThawOptions,
+  ThawPlan,
+  ThawResult,
   VaultManifest,
 } from "./vault.d.ts";
 
@@ -63,9 +66,43 @@ export interface ColdFishModuleApi {
     uuid: string,
     options?: { snapshotId?: string | null },
   ): Promise<unknown>;
+  planThaw(uuid: string, options?: ThawOptions): Promise<ThawPlan>;
+  thawEntry(uuid: string, options?: ThawOptions): Promise<ThawResult>;
 }
 
 declare global {
+  interface FoundryWorldDocumentLike {
+    id: string;
+    uuid: string;
+    name?: string;
+    flags?: Record<string, Record<string, unknown> | undefined>;
+    _stats?: {
+      compendiumSource?: string;
+      duplicateSource?: string;
+    };
+    sheet?: {
+      render(force?: boolean): unknown;
+    };
+    update?(data: Record<string, unknown>, context?: Record<string, unknown>): Promise<unknown>;
+    delete?(context?: Record<string, unknown>): Promise<unknown>;
+  }
+
+  interface FoundryDocumentClassLike {
+    documentName?: string;
+    canUserCreate?(user: unknown): boolean;
+    createDocuments(
+      data: Record<string, unknown>[],
+      context?: Record<string, unknown>,
+    ): Promise<FoundryWorldDocumentLike[]>;
+  }
+
+  interface FoundryWorldCollectionLike {
+    contents?: FoundryWorldDocumentLike[];
+    get?(id: string): FoundryWorldDocumentLike | undefined;
+    values?(): IterableIterator<FoundryWorldDocumentLike>;
+    [Symbol.iterator]?(): IterableIterator<FoundryWorldDocumentLike>;
+  }
+
   class FoundryApplicationV2 {
     constructor(options?: Record<string, unknown>);
     element?: HTMLElement | null;
@@ -117,6 +154,15 @@ declare global {
     };
   } | undefined;
 
+  var Item: FoundryDocumentClassLike | undefined;
+  var Actor: FoundryDocumentClassLike | undefined;
+  var JournalEntry: FoundryDocumentClassLike | undefined;
+  var RollTable: FoundryDocumentClassLike | undefined;
+  var Scene: FoundryDocumentClassLike | undefined;
+  var Macro: FoundryDocumentClassLike | undefined;
+  var Playlist: FoundryDocumentClassLike | undefined;
+  var Cards: FoundryDocumentClassLike | undefined;
+
   var game: {
     version?: string;
     system?: { id?: string; version?: string };
@@ -125,6 +171,14 @@ declare global {
       name?: string;
       isGM?: boolean;
     };
+    items?: FoundryWorldCollectionLike;
+    actors?: FoundryWorldCollectionLike;
+    journal?: FoundryWorldCollectionLike;
+    tables?: FoundryWorldCollectionLike;
+    scenes?: FoundryWorldCollectionLike;
+    macros?: FoundryWorldCollectionLike;
+    playlists?: FoundryWorldCollectionLike;
+    cards?: FoundryWorldCollectionLike;
     modules?: {
       get(id: string): { id: string; version: string; active: boolean; api?: unknown } | undefined;
     };

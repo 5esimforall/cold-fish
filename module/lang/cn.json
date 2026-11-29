@@ -111,5 +111,12 @@
   "COLDFISH.Preview.Telemetry.CacheMiss": "按需拉取分片",
   "COLDFISH.Preview.Telemetry.UncachedOversize": "超出缓存上限未常驻",
   "COLDFISH.Preview.Telemetry.ShardSize": "分片体积",
-  "COLDFISH.Preview.Telemetry.CacheUsage": "缓存：{entries}/{maxEntries} 分片（{used} / {budget}）"
+  "COLDFISH.Preview.Telemetry.CacheUsage": "缓存：{entries}/{maxEntries} 分片（{used} / {budget}）",
+  "COLDFISH.Thaw.Button.Thaw": "解冻到世界",
+  "COLDFISH.Thaw.Button.Thawing": "正在解冻...",
+  "COLDFISH.Thaw.Button.OpenWorld": "打开世界文档",
+  "COLDFISH.Thaw.Badge.InWorld": "已解冻",
+  "COLDFISH.Thaw.Success": "已解冻到世界（新建 {created} 项，复用 {reused} 项）。",
+  "COLDFISH.Thaw.UnsupportedReason": "暂不支持直接解冻 {type} 类型文档。",
+  "COLDFISH.Thaw.Error.PermissionDenied": "当前用户没有在世界中创建文档的权限。"
 }

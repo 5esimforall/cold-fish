@@ -110,6 +110,8 @@ test("main entrypoint registers settings, exposes M2 apiVersion 1 methods, and r
       "readDocument",
       "buildPreviewModel",
       "openPreview",
+      "planThaw",
+      "thawEntry",
     ]) {
       assert.equal(typeof modRecord.api[fnName], "function", `Expected api.${fnName} function`);
     }

@@ -2,6 +2,7 @@
 
 import { DEFAULT_VAULT_STORE_PATH, isValidSnapshotId, normalizeVaultStorePath } from "./domain/vault-contract.mjs";
 import { createColdPreviewAppClass } from "./runtime/preview-app.mjs";
+import { createColdThawer } from "./runtime/thawer.mjs";
 import { createVaultClient } from "./runtime/vault-loader.mjs";
 
 /** @typedef {import('../../types/foundry.d.ts').ColdFishModuleApi} ColdFishModuleApi */
@@ -13,6 +14,9 @@ import { createVaultClient } from "./runtime/vault-loader.mjs";
 /** @typedef {import('../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry */
 /** @typedef {import('../../types/vault.d.ts').ColdPreviewModel} ColdPreviewModel */
 /** @typedef {import('../../types/vault.d.ts').LruCacheStats} LruCacheStats */
+/** @typedef {import('../../types/vault.d.ts').ThawOptions} ThawOptions */
+/** @typedef {import('../../types/vault.d.ts').ThawPlan} ThawPlan */
+/** @typedef {import('../../types/vault.d.ts').ThawResult} ThawResult */
 /** @typedef {import('../../types/vault.d.ts').VaultManifest} VaultManifest */
 
 export const MODULE_ID = "cold-fish";
@@ -167,6 +171,12 @@ async function requireSnapshotContext(options = {}) {
   return { storePath, snapshotId };
 }
 
+const coldThawer = createColdThawer({
+  vaultClient,
+  resolveSnapshotContext: snapshotId => requireSnapshotContext({ snapshotId }),
+  localize: (key, data) => localizeKey(key, data),
+});
+
 /**
  * Return current read-only module status and cache telemetry.
  * @returns {ColdFishStatus}
@@ -267,6 +277,26 @@ export async function buildPreviewModel(uuid, options = {}) {
 }
 
 /**
+ * Plan thawing a cold vault UUID and its transitive intra-module dependencies.
+ * @param {string} uuid
+ * @param {ThawOptions} [options]
+ * @returns {Promise<ThawPlan>}
+ */
+export function planThaw(uuid, options = {}) {
+  return coldThawer.planThaw(uuid, options);
+}
+
+/**
+ * Instantiate a cold vault entry and its intra-module dependency closure into standard Foundry world documents.
+ * @param {string} uuid
+ * @param {ThawOptions} [options]
+ * @returns {Promise<ThawResult>}
+ */
+export function thawEntry(uuid, options = {}) {
+  return coldThawer.thawEntry(uuid, options);
+}
+
+/**
  * Open (or update) the read-only ApplicationV2 preview window for a cold vault UUID.
  * @param {string} uuid
  * @param {{ snapshotId?: string | null }} [options]
@@ -284,6 +314,9 @@ export async function openPreview(uuid, options = {}) {
         }
       },
       getCacheStats: () => vaultClient.getCacheStats(),
+      onThaw: (targetUuid, thawOpts) => thawEntry(targetUuid, thawOpts),
+      findExistingWorldDocument: (sourceUuid, docType) =>
+        coldThawer.findExistingWorldDocument(sourceUuid, docType),
     });
     previewAppInstance = new ColdPreviewApp();
   }
@@ -309,6 +342,8 @@ export const api = {
   readDocument,
   buildPreviewModel,
   openPreview,
+  planThaw,
+  thawEntry,
 };
 
 Hooks.once("init", () => {

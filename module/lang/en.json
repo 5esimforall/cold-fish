@@ -111,5 +111,12 @@
   "COLDFISH.Preview.Telemetry.CacheMiss": "Fetched On Demand",
   "COLDFISH.Preview.Telemetry.UncachedOversize": "Bypassed Cache (Oversize Shard)",
   "COLDFISH.Preview.Telemetry.ShardSize": "Shard Size",
-  "COLDFISH.Preview.Telemetry.CacheUsage": "Cache: {entries}/{maxEntries} shards ({used} / {budget})"
+  "COLDFISH.Preview.Telemetry.CacheUsage": "Cache: {entries}/{maxEntries} shards ({used} / {budget})",
+  "COLDFISH.Thaw.Button.Thaw": "Thaw to World",
+  "COLDFISH.Thaw.Button.Thawing": "Thawing...",
+  "COLDFISH.Thaw.Button.OpenWorld": "Open World Document",
+  "COLDFISH.Thaw.Badge.InWorld": "In World",
+  "COLDFISH.Thaw.Success": "Thawed into world ({created} created, {reused} reused).",
+  "COLDFISH.Thaw.UnsupportedReason": "Thawing document type {type} directly is unsupported.",
+  "COLDFISH.Thaw.Error.PermissionDenied": "Current user lacks permission to create world documents."
 }

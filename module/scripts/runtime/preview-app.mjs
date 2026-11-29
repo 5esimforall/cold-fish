@@ -2,6 +2,7 @@
 
 import { parseCompendiumUuid } from "../domain/closure.mjs";
 import { sanitizeHtmlFallback, sanitizeMediaPath } from "../domain/preview-model.mjs";
+import { isSupportedThawDocumentType } from "../domain/thaw-prepare.mjs";
 import { resolveDataRoute } from "./vault-loader.mjs";
 
 /**
@@ -13,6 +14,8 @@ import { resolveDataRoute } from "./vault-loader.mjs";
  * @typedef {import('../../../types/vault.d.ts').ColdPreviewRollTableSection} ColdPreviewRollTableSection
  * @typedef {import('../../../types/vault.d.ts').ColdPreviewSceneSection} ColdPreviewSceneSection
  * @typedef {import('../../../types/vault.d.ts').LruCacheStats} LruCacheStats
+ * @typedef {import('../../../types/vault.d.ts').ThawOptions} ThawOptions
+ * @typedef {import('../../../types/vault.d.ts').ThawResult} ThawResult
  */
 
 const MAX_HISTORY_ENTRIES = 20;
@@ -80,6 +83,9 @@ function formatByteSize(bytes) {
  *   }>,
  *   lookupCatalogEntry: (uuid: string, options?: { snapshotId?: string | null }) => Promise<ColdIndexEntry | null>,
  *   getCacheStats: () => LruCacheStats,
+ *   onThaw?: (uuid: string, options?: ThawOptions) => Promise<ThawResult>,
+ *   findExistingWorldDocument?: (sourceUuid: string, documentType: string) => { uuid: string, id: string, document: unknown } | null,
+ *   notify?: (level: "info" | "warn" | "error", msg: string) => void,
  *   getUser?: () => { isGM?: boolean } | null | undefined,
  *   getRoute?: (relPath: string) => string,
  *   localize?: (key: string) => string,
@@ -91,6 +97,9 @@ export function createColdPreviewAppClass(deps) {
     loadPreview,
     lookupCatalogEntry,
     getCacheStats,
+    onThaw = null,
+    findExistingWorldDocument = null,
+    notify = (level, msg) => globalThis.ui?.notifications?.[level]?.(msg),
     getUser = () => globalThis.game?.user,
     getRoute,
     localize = key => globalThis.game?.i18n?.localize?.(key) ?? key,
@@ -176,7 +185,10 @@ export function createColdPreviewAppClass(deps) {
       this._history = [];
       /** @type {string | null} */
       this._error = null;
+      /** @type {{ level: "info" | "warn" | "error", text: string } | null} */
+      this._notice = null;
       this._loading = false;
+      this._thawing = false;
       this._requestSeq = 0;
     }
 
@@ -202,6 +214,7 @@ export function createColdPreviewAppClass(deps) {
       }
 
       this._error = null;
+      this._notice = null;
       const wasRendered = Boolean(this.rendered);
       if (wasRendered) {
         this._loading = true;
@@ -819,8 +832,78 @@ export function createColdPreviewAppClass(deps) {
         toolbar.append(backBtn);
       }
       toolbar.append(el("div", t("COLDFISH.Preview.ReadOnlyBanner"), "cf-readonly-notice"));
+
+      const actions = el("div", null, "cf-toolbar-actions");
+      const existing = findExistingWorldDocument
+        ? findExistingWorldDocument(model.uuid, model.documentType)
+        : null;
+      if (existing) {
+        actions.append(el("span", t("COLDFISH.Thaw.Badge.InWorld"), "cf-thawed-badge"));
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "cf-btn";
+        openBtn.setAttribute("data-action", "open-world");
+        openBtn.textContent = t("COLDFISH.Thaw.Button.OpenWorld");
+        openBtn.addEventListener("click", () => {
+          const sheet = /** @type {{ sheet?: { render?: (force?: boolean) => unknown } } | null} */ (
+            existing.document
+          )?.sheet;
+          sheet?.render?.(true);
+        });
+        actions.append(openBtn);
+      }
+
+      if (onThaw) {
+        const supported = isSupportedThawDocumentType(model.documentType);
+        const thawBtn = document.createElement("button");
+        thawBtn.type = "button";
+        thawBtn.className = "cf-btn cf-btn-primary";
+        thawBtn.setAttribute("data-action", "thaw");
+        thawBtn.disabled = this._thawing || !supported;
+        thawBtn.textContent = this._thawing
+          ? t("COLDFISH.Thaw.Button.Thawing")
+          : t("COLDFISH.Thaw.Button.Thaw");
+        if (!supported) {
+          thawBtn.title = tf("COLDFISH.Thaw.UnsupportedReason", { type: model.documentType });
+        }
+        thawBtn.addEventListener("click", async () => {
+          if (this._thawing || !supported) return;
+          this._thawing = true;
+          this._error = null;
+          this._notice = null;
+          await this.render(true);
+          try {
+            const res = await onThaw(model.uuid, {
+              snapshotId: model.snapshotId,
+              openSheet: true,
+            });
+            const msg = tf("COLDFISH.Thaw.Success", {
+              created: res.createdCount,
+              reused: res.reusedCount,
+            });
+            this._notice = { level: "info", text: msg };
+            notify("info", msg);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this._error = msg;
+            notify("error", msg);
+          } finally {
+            this._thawing = false;
+            if (this.rendered) {
+              await this.render(true);
+            }
+          }
+        });
+        actions.append(thawBtn);
+      }
+      if (actions.children.length > 0) {
+        toolbar.append(actions);
+      }
       root.append(toolbar);
 
+      if (this._notice) {
+        root.append(el("div", this._notice.text, "cf-banner cf-banner-success"));
+      }
       if (this._error) {
         root.append(el("div", this._error, "cf-banner cf-banner-error"));
       }
@@ -974,7 +1057,9 @@ export function createColdPreviewAppClass(deps) {
       this._sceneView = "hero";
       this._history = [];
       this._error = null;
+      this._notice = null;
       this._loading = false;
+      this._thawing = false;
     }
   };
 }

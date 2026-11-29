@@ -18,7 +18,15 @@
 .cold-fish-preview-root .cf-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+.cold-fish-preview-root .cf-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: 0 0 auto;
 }
 
 .cold-fish-preview-root .cf-btn {
@@ -27,6 +35,29 @@
   cursor: pointer;
   white-space: nowrap;
   flex: 0 0 auto;
+}
+
+.cold-fish-preview-root .cf-btn-primary {
+  font-weight: 600;
+  border: 1px solid rgba(96, 150, 210, 0.75);
+  background: rgba(96, 150, 210, 0.22);
+}
+
+.cold-fish-preview-root .cf-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cold-fish-preview-root .cf-thawed-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.16rem 0.48rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  border-radius: 999px;
+  color: #8be09f;
+  background: rgba(45, 130, 75, 0.24);
+  border: 1px solid rgba(75, 175, 110, 0.45);
 }
 
 .cold-fish-preview-root .cf-readonly-notice {
@@ -43,6 +74,11 @@
   padding: 0.6rem 0.75rem;
   border-radius: 4px;
   background: rgba(128, 128, 128, 0.12);
+}
+
+.cold-fish-preview-root .cf-banner-success {
+  background: rgba(45, 130, 75, 0.18);
+  border: 1px solid rgba(75, 175, 110, 0.45);
 }
 
 .cold-fish-preview-root .cf-banner-error {
