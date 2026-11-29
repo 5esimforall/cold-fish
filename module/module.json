@@ -1,0 +1,49 @@
+{
+  "id": "cold-fish",
+  "title": "Cold Fish",
+  "description": "Foundry VTT 静态合集冷库管理器：离线封存低频静态合集、按需加载与回收正文分片、一键解冻并保持引用完整。 Compendium cold vault manager for Foundry VTT with shard LRU eviction and dependency-closure thawing.",
+  "version": "0.1.0",
+  "compatibility": {
+    "minimum": "13",
+    "verified": "13.351",
+    "maximum": "13"
+  },
+  "esmodules": [
+    "scripts/main.mjs"
+  ],
+  "languages": [
+    {
+      "lang": "en",
+      "name": "English",
+      "path": "lang/en.json"
+    },
+    {
+      "lang": "cn",
+      "name": "中文（简体）",
+      "path": "lang/cn.json"
+    },
+    {
+      "lang": "zh-CN",
+      "name": "中文（简体）",
+      "path": "lang/cn.json"
+    },
+    {
+      "lang": "zh-Hans",
+      "name": "中文（简体）",
+      "path": "lang/cn.json"
+    }
+  ],
+  "relationships": {
+    "systems": [
+      {
+        "id": "dnd5e",
+        "type": "system",
+        "compatibility": {
+          "minimum": "5.3.0",
+          "verified": "5.3.3",
+          "maximum": "5.3.999"
+        }
+      }
+    ]
+  }
+}

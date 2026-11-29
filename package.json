@@ -1,0 +1,14 @@
+{
+  "name": "cold-fish",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "check": "node tools/check.mjs && npm run typecheck",
+    "package": "node tools/package.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
+}

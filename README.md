@@ -1,0 +1,38 @@
+# Cold Fish
+
+面向 Foundry V13 + `dnd5e` `5.3.x` 的静态合集冷库管理器：把低频使用的第三方只读合集离线封存为本地不可变冷快照并从世界热挂载中移出，运行期按需拉取正文分片、通过私有 LRU 缓存自动淘汰回收，并在确认取用时连同同包引用闭包一键解冻为标准原生世界文档。
+
+产品目标、工程路线与 Phase 0 实测数据分别见 [DESIGN.md](DESIGN.md)、[ROADMAP.md](ROADMAP.md) 与 [docs/probe-2026-11-29.md](docs/probe-2026-11-29.md)。
+
+## 目录结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `module/` | Foundry V13 可安装模块源码（原生 ESM，零构建） |
+| `module/scripts/domain/` | 纯领域逻辑（准入判定、LRU 分片缓存、同包引用闭包） |
+| `tools/` | 离线准入审计、冷快照构建、静态校验与打包脚本 |
+| `types/` | TypeScript 声明契约（不进入发行包） |
+| `tests/` | `node --test` 单元测试与集成测试 |
+| `docs/` | 摸底报告与阶段实现记录 |
+| `dist/` | 本地打包产物目录（不纳入 Git） |
+
+## 常用命令
+
+```bash
+npm test
+npm run typecheck
+npm run check
+npm run package
+```
+
+## 冷快照存放约定
+
+冷快照存放在模组目录之外的 Foundry 持久化数据路径，默认相对于 Foundry `Data/` 为 `cold-fish`（即 `Data/cold-fish/<snapshot-id>/`），使模组代码升级与冷快照数据生命周期完全分离；原第三方模组保留在 `Data/modules/` 并保持停用状态，直接由 Foundry 静态服务提供其原有图片与音频资源。
+
+## 隔离调试
+
+在工作区根目录使用隔离调试启动器将本模块软链到 Foundry V13 测试世界：
+
+```bash
+node tools/fvtt-dev.mjs --world arenae --link cold-fish
+```

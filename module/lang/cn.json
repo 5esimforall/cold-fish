@@ -1,0 +1,17 @@
+{
+  "COLDFISH.Title": "Cold Fish",
+  "COLDFISH.Settings.VaultStorePath.Name": "冷库存放路径",
+  "COLDFISH.Settings.VaultStorePath.Hint": "不可变冷快照在 Foundry Data 目录下的相对路径。",
+  "COLDFISH.Settings.ActiveSnapshot.Name": "当前激活冷快照 ID",
+  "COLDFISH.Settings.ActiveSnapshot.Hint": "当前用于按需浏览与解冻落盘的冷快照标识。",
+  "COLDFISH.Settings.GlobalSearchPacks.Name": "纳入全局搜索的冷包",
+  "COLDFISH.Settings.GlobalSearchPacks.Hint": "以逗号分隔的冷包集合 ID 列表，仅列表中的冷包会注入 Quick Insert 与 Truesight 全局检索。",
+  "COLDFISH.Settings.CacheBudgetMb.Name": "分片缓存预算 (MB)",
+  "COLDFISH.Settings.CacheBudgetMb.Hint": "运行期按需读取冷库正文分片的内存上限，超出后触发 LRU 淘汰。",
+  "COLDFISH.Settings.CacheIdleMinutes.Name": "分片空闲过期时间（分钟）",
+  "COLDFISH.Settings.CacheIdleMinutes.Hint": "冷库分片在未被访问多少分钟后自动过期回收。",
+  "COLDFISH.Admission.Tier1": "Tier 1（零脚本纯数据）",
+  "COLDFISH.Admission.Tier2": "Tier 2（轻胶水脚本，停用损失专属日志/弹窗）",
+  "COLDFISH.Admission.Blocked": "已阻断（不可冷迁）",
+  "COLDFISH.Status.Ready": "Cold Fish 已就绪"
+}

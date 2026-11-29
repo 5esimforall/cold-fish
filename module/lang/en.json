@@ -1,0 +1,17 @@
+{
+  "COLDFISH.Title": "Cold Fish",
+  "COLDFISH.Settings.VaultStorePath.Name": "Vault Store Path",
+  "COLDFISH.Settings.VaultStorePath.Hint": "Relative path under Foundry Data where immutable Cold Fish snapshots are stored.",
+  "COLDFISH.Settings.ActiveSnapshot.Name": "Active Vault Snapshot ID",
+  "COLDFISH.Settings.ActiveSnapshot.Hint": "Identifier of the immutable cold vault snapshot currently used for browsing and thawing.",
+  "COLDFISH.Settings.GlobalSearchPacks.Name": "Global Search Cold Packs",
+  "COLDFISH.Settings.GlobalSearchPacks.Hint": "Comma-separated cold pack collection IDs opted into Quick Insert and Truesight global indexing.",
+  "COLDFISH.Settings.CacheBudgetMb.Name": "Shard Cache Budget (MB)",
+  "COLDFISH.Settings.CacheBudgetMb.Hint": "Maximum in-memory byte budget for on-demand cold vault shards before LRU eviction.",
+  "COLDFISH.Settings.CacheIdleMinutes.Name": "Shard Cache Idle TTL (Minutes)",
+  "COLDFISH.Settings.CacheIdleMinutes.Hint": "Minutes of inactivity before cached cold vault shards expire and can be reclaimed.",
+  "COLDFISH.Admission.Tier1": "Tier 1 (Zero-script data)",
+  "COLDFISH.Admission.Tier2": "Tier 2 (Lightweight glue script)",
+  "COLDFISH.Admission.Blocked": "Blocked",
+  "COLDFISH.Status.Ready": "Cold Fish initialized"
+}
