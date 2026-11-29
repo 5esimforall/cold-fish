@@ -23,11 +23,23 @@ npm test
 npm run typecheck
 npm run check
 npm run package
+npm run vault -- --help
 ```
 
-## 冷快照存放约定
+## 冷快照存放约定与 CLI 操作
 
 冷快照存放在模组目录之外的 Foundry 持久化数据路径，默认相对于 Foundry `Data/` 为 `cold-fish`（即 `Data/cold-fish/<snapshot-id>/`），使模组代码升级与冷快照数据生命周期完全分离；原第三方模组保留在 `Data/modules/` 并保持停用状态，直接由 Foundry 静态服务提供其原有图片与音频资源。
+
+准入审计与不可变冷快照的显式维护命令：
+
+```bash
+node tools/vault.mjs audit --data-root "<Foundry>/Data" --world "<worldId>"
+node tools/vault.mjs build --store "<Foundry>/Data/cold-fish" --id "<snapshot-id>" --data-root "<Foundry>/Data" --world "<worldId>" --tiers tier1,tier2
+node tools/vault.mjs list --store "<Foundry>/Data/cold-fish"
+node tools/vault.mjs inspect --store "<Foundry>/Data/cold-fish" --id "<snapshot-id>"
+node tools/vault.mjs activate --store "<Foundry>/Data/cold-fish" --id "<snapshot-id>"
+node tools/vault.mjs delete --store "<Foundry>/Data/cold-fish" --id "<snapshot-id>"
+```
 
 ## 隔离调试
 

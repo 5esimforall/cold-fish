@@ -1,0 +1,153 @@
+// @ts-check
+
+/**
+ * @typedef {import('../../../types/vault.d.ts').VaultManifest} VaultManifest
+ * @typedef {import('../../../types/vault.d.ts').VaultRegistry} VaultRegistry
+ */
+
+export const VAULT_SCHEMA_VERSION = 1;
+
+const SNAPSHOT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
+
+/**
+ * Validate a snapshot identifier against safe single-directory naming rules.
+ * @param {unknown} id
+ * @returns {id is string}
+ */
+export function isValidSnapshotId(id) {
+  if (typeof id !== "string") return false;
+  if (id === "." || id === ".." || id.includes("..")) return false;
+  return SNAPSHOT_ID_PATTERN.test(id);
+}
+
+/**
+ * Choose deterministic shard bucket count for a compendium pack size.
+ * @param {number} entryCount
+ * @returns {number}
+ */
+export function chooseShardBucketCount(entryCount) {
+  if (!Number.isFinite(entryCount) || entryCount <= 32) return 1;
+  if (entryCount <= 256) return 4;
+  return 16;
+}
+
+/**
+ * Map a document key/ID to a deterministic two-digit hex shard bucket via FNV-1a.
+ * @param {string} key
+ * @param {number} bucketCount
+ * @returns {string}
+ */
+export function shardBucketForKey(key, bucketCount) {
+  if (typeof key !== "string" || !key) {
+    throw new Error("Shard key must be a non-empty string");
+  }
+  if (!Number.isInteger(bucketCount) || bucketCount < 1 || bucketCount > 256) {
+    throw new Error(`Invalid shard bucket count: ${String(bucketCount)}`);
+  }
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < key.length; i += 1) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  const bucket = hash % bucketCount;
+  return bucket.toString(16).padStart(2, "0");
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is number}
+ */
+function isNonNegativeInt(value) {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Validate a parsed VaultManifest object and return it strongly typed.
+ * @param {unknown} raw
+ * @returns {VaultManifest}
+ */
+export function validateVaultManifest(raw) {
+  if (!isPlainObject(raw)) {
+    throw new Error("Vault manifest must be a JSON object");
+  }
+  if (raw.schemaVersion !== VAULT_SCHEMA_VERSION) {
+    throw new Error(`Unsupported vault manifest schemaVersion: ${String(raw.schemaVersion)}`);
+  }
+  if (!isValidSnapshotId(raw.snapshotId)) {
+    throw new Error(`Invalid vault snapshotId: ${String(raw.snapshotId)}`);
+  }
+  if (typeof raw.contentHash !== "string" || !SHA256_HEX_PATTERN.test(raw.contentHash)) {
+    throw new Error("Vault manifest contentHash must be a 64-character lowercase SHA-256 hex string");
+  }
+  if (typeof raw.builtAt !== "string" || Number.isNaN(Date.parse(raw.builtAt))) {
+    throw new Error("Vault manifest builtAt must be a valid ISO timestamp");
+  }
+  if (typeof raw.createdAt !== "string" || Number.isNaN(Date.parse(raw.createdAt))) {
+    throw new Error("Vault manifest createdAt must be a valid ISO timestamp");
+  }
+  if (!Array.isArray(raw.tiers) || raw.tiers.some(t => typeof t !== "string" || !t.trim())) {
+    throw new Error("Vault manifest tiers must be an array of non-empty strings");
+  }
+  if (!Array.isArray(raw.includedModules) || raw.includedModules.some(m => typeof m !== "string" || !m.trim())) {
+    throw new Error("Vault manifest includedModules must be an array of module IDs");
+  }
+  if (!Array.isArray(raw.packs)) {
+    throw new Error("Vault manifest packs must be an array");
+  }
+  for (const pack of raw.packs) {
+    if (!isPlainObject(pack)) {
+      throw new Error("Each vault manifest pack summary must be an object");
+    }
+    if (typeof pack.collection !== "string" || !pack.collection) {
+      throw new Error("Vault pack summary requires a non-empty collection string");
+    }
+    if (!isNonNegativeInt(pack.entryCount) || !Array.isArray(pack.shardFiles)) {
+      throw new Error(`Invalid pack summary for "${pack.collection}"`);
+    }
+  }
+  for (const countKey of ["totalEntries", "translatedEntries", "shardCount"]) {
+    if (!isNonNegativeInt(raw[countKey])) {
+      throw new Error(`Vault manifest ${countKey} must be a non-negative integer`);
+    }
+  }
+  for (const pathKey of ["indexPath", "depsPath", "auditPath"]) {
+    const val = raw[pathKey];
+    if (typeof val !== "string" || !val.trim() || val.startsWith("/") || val.includes("..")) {
+      throw new Error(`Vault manifest ${pathKey} must be a safe relative path`);
+    }
+  }
+  if (!isPlainObject(raw.sourceDigests)) {
+    throw new Error("Vault manifest sourceDigests must be an object");
+  }
+  return /** @type {VaultManifest} */ (/** @type {unknown} */ (raw));
+}
+
+/**
+ * Validate a parsed VaultRegistry object.
+ * @param {unknown} raw
+ * @returns {VaultRegistry}
+ */
+export function validateVaultRegistry(raw) {
+  if (!isPlainObject(raw)) {
+    throw new Error("Vault registry must be a JSON object");
+  }
+  if (raw.schemaVersion !== VAULT_SCHEMA_VERSION) {
+    throw new Error(`Unsupported vault registry schemaVersion: ${String(raw.schemaVersion)}`);
+  }
+  if (raw.activeSnapshotId !== null && !isValidSnapshotId(raw.activeSnapshotId)) {
+    throw new Error(`Invalid activeSnapshotId in registry: ${String(raw.activeSnapshotId)}`);
+  }
+  if (typeof raw.updatedAt !== "string" || Number.isNaN(Date.parse(raw.updatedAt))) {
+    throw new Error("Vault registry updatedAt must be a valid ISO timestamp");
+  }
+  return /** @type {VaultRegistry} */ (/** @type {unknown} */ (raw));
+}
