@@ -4,12 +4,15 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { readFile } from "node:fs/promises";
+import { validateVaultRegistry } from "../module/scripts/domain/vault-contract.mjs";
 import {
   activateVaultSnapshot,
   buildVaultSnapshot,
   deleteVaultSnapshot,
   inspectVaultSnapshot,
   listVaultSnapshots,
+  readVaultRegistry,
 } from "../tools/lib/vault-store.mjs";
 
 function encodeVarint(n) {
@@ -241,8 +244,23 @@ test("vault-store builds deterministic immutable snapshots, checks integrity, ac
     assert.equal(inspected.healthy, true);
     assert.equal(inspected.active, false);
 
+    const regAfterBuild = JSON.parse(await readFile(join(storeDir, "registry.json"), "utf8"));
+    assert.equal(regAfterBuild.activeSnapshotId, null);
+    assert.deepEqual(regAfterBuild.snapshots.map(s => s.snapshotId), ["snap-1"]);
+
     const reg = await activateVaultSnapshot(storeDir, "snap-1");
     assert.equal(reg.activeSnapshotId, "snap-1");
+    assert.deepEqual(reg.snapshots?.map(s => s.snapshotId), ["snap-1"]);
+
+    // Backwards compatibility for registry payloads omitting snapshots
+    assert.equal(
+      validateVaultRegistry({
+        schemaVersion: 1,
+        activeSnapshotId: "snap-1",
+        updatedAt: "2026-11-29T05:00:00.000Z",
+      }).activeSnapshotId,
+      "snap-1",
+    );
 
     const listed = await listVaultSnapshots(storeDir);
     assert.equal(listed.snapshots.length, 1);
@@ -263,6 +281,8 @@ test("vault-store builds deterministic immutable snapshots, checks integrity, ac
     await activateVaultSnapshot(storeDir, "snap-2");
     const del = await deleteVaultSnapshot(storeDir, "snap-1");
     assert.equal(del.deleted, "snap-1");
+    const regAfterDel = await readVaultRegistry(storeDir);
+    assert.deepEqual(regAfterDel.snapshots?.map(s => s.snapshotId), ["snap-2"]);
 
     // Verify missing shard detection on snap-2
     const m2 = (await inspectVaultSnapshot(storeDir, "snap-2")).manifest;

@@ -334,11 +334,12 @@ export function createVaultClient(options = {}) {
    * @param {string} storePath
    * @param {string} snapshotId
    * @param {ColdCatalogFilter} [filter]
+   * @param {{ thawedUuids?: ReadonlySet<string> | null }} [context]
    * @returns {Promise<ColdCatalogSearchResult>}
    */
-  async function searchCatalog(storePath, snapshotId, filter = {}) {
+  async function searchCatalog(storePath, snapshotId, filter = {}, context = {}) {
     const slot = await ensureCatalogSlot(storePath, snapshotId);
-    return searchCatalogEntries(slot.entries, filter);
+    return searchCatalogEntries(slot.entries, filter, context);
   }
 
   /**

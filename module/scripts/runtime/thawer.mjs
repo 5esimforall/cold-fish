@@ -6,6 +6,7 @@ import {
   buildCycleBackpatch,
   isSupportedThawDocumentType,
   prepareThawDocumentData,
+  SUPPORTED_THAW_DOCUMENT_TYPES,
 } from "../domain/thaw-prepare.mjs";
 
 /**
@@ -168,6 +169,37 @@ export function createColdThawer(deps) {
     }
 
     return null;
+  }
+
+  /**
+   * Scan supported world collections and collect all Compendium source UUIDs already present in the world.
+   * @returns {Set<string>}
+   */
+  function collectThawedSourceUuids() {
+    /** @type {Set<string>} */
+    const result = new Set();
+    for (const docType of SUPPORTED_THAW_DOCUMENT_TYPES) {
+      const collection = getWorldCollection(docType);
+      const docs = collectionValues(/** @type {unknown} */ (collection));
+      for (const doc of docs) {
+        const candidates = [
+          /** @type {{ sourceUuid?: string } | undefined} */ (doc?.flags?.["cold-fish"])?.sourceUuid,
+          doc?._stats?.compendiumSource,
+        ];
+        for (const raw of candidates) {
+          if (typeof raw !== "string" || !raw.trim()) continue;
+          const trimmed = raw.trim();
+          result.add(trimmed);
+          const parsed = parseCompendiumUuid(trimmed);
+          if (!parsed) continue;
+          if (parsed.docType) {
+            result.add(`Compendium.${parsed.moduleId}.${parsed.packName}.${parsed.docType}.${parsed.docId}`);
+          }
+          result.add(`Compendium.${parsed.moduleId}.${parsed.packName}.${parsed.docId}`);
+        }
+      }
+    }
+    return result;
   }
 
   /**
@@ -531,5 +563,6 @@ export function createColdThawer(deps) {
     planThaw,
     thawEntry,
     findExistingWorldDocument,
+    collectThawedSourceUuids,
   };
 }

@@ -187,6 +187,34 @@ export function validateVaultRegistry(raw) {
   if (typeof raw.updatedAt !== "string" || Number.isNaN(Date.parse(raw.updatedAt))) {
     throw new Error("Vault registry updatedAt must be a valid ISO timestamp");
   }
+  if (raw.snapshots !== undefined) {
+    if (!Array.isArray(raw.snapshots)) {
+      throw new Error("Vault registry snapshots must be an array");
+    }
+    for (let i = 0; i < raw.snapshots.length; i += 1) {
+      const item = raw.snapshots[i];
+      if (!isPlainObject(item)) {
+        throw new Error(`Vault registry snapshot[${i}] must be an object`);
+      }
+      if (!isValidSnapshotId(item.snapshotId)) {
+        throw new Error(`Vault registry snapshot[${i}] has invalid snapshotId: ${String(item.snapshotId)}`);
+      }
+      if (typeof item.builtAt !== "string" || Number.isNaN(Date.parse(item.builtAt))) {
+        throw new Error(`Vault registry snapshot[${i}] builtAt must be a valid ISO timestamp`);
+      }
+      if (typeof item.contentHash !== "string" || !SHA256_HEX_PATTERN.test(item.contentHash)) {
+        throw new Error(`Vault registry snapshot[${i}] has invalid contentHash`);
+      }
+      for (const countKey of ["moduleCount", "packCount", "totalEntries", "translatedEntries", "shardCount"]) {
+        if (!isNonNegativeInt(item[countKey])) {
+          throw new Error(`Vault registry snapshot[${i}].${countKey} must be a non-negative integer`);
+        }
+      }
+      if (!Array.isArray(item.tiers) || item.tiers.some(t => typeof t !== "string" || !t.trim())) {
+        throw new Error(`Vault registry snapshot[${i}].tiers must be an array of non-empty strings`);
+      }
+    }
+  }
   return /** @type {VaultRegistry} */ (/** @type {unknown} */ (raw));
 }
 

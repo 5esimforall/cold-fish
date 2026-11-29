@@ -10,6 +10,7 @@ import type {
   ThawPlan,
   ThawResult,
   VaultManifest,
+  VaultRegistryFetchResult,
 } from "./vault.d.ts";
 
 export interface ColdFishStatus {
@@ -21,6 +22,7 @@ export interface ColdFishStatus {
   loadedSnapshotId: string | null;
   catalogLoaded: boolean;
   catalogEntries: number;
+  allowPlayerBrowse: boolean;
   globalSearchPacks: string[];
   cacheBudgetMb: number;
   cacheIdleMinutes: number;
@@ -32,11 +34,15 @@ export interface ColdFishModuleApi {
   getStatus(): ColdFishStatus;
   getCacheStats(): LruCacheStats;
   clearCache(): void;
+  clearShardCache(): void;
   pruneCache(): number;
   resolveActiveSnapshot(snapshotId?: string | null): Promise<{
     storePath: string;
     snapshotId: string | null;
   }>;
+  listSnapshots(): Promise<VaultRegistryFetchResult>;
+  activateSnapshot(snapshotId: string | null): Promise<{ snapshotId: string | null }>;
+  openBrowser(options?: { tab?: "catalog" | "manage" }): Promise<unknown>;
   getManifest(snapshotId?: string | null): Promise<VaultManifest>;
   searchCatalog(
     filter?: ColdCatalogFilter,
@@ -152,6 +158,9 @@ declare global {
       warn?(msg: string): void;
       error?(msg: string): void;
     };
+    compendium?: {
+      render?(force?: boolean): unknown;
+    };
   } | undefined;
 
   var Item: FoundryDocumentClassLike | undefined;
@@ -184,6 +193,7 @@ declare global {
     };
     settings?: {
       register(namespace: string, key: string, data: Record<string, unknown>): void;
+      registerMenu?(namespace: string, key: string, data: Record<string, unknown>): void;
       get(namespace: string, key: string): unknown;
       set(namespace: string, key: string, value: unknown): Promise<unknown>;
     };

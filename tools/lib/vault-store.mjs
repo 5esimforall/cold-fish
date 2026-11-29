@@ -22,6 +22,7 @@ import { readCompendiumDocuments } from "./leveldb-reader.mjs";
  * @typedef {import('../../types/vault.d.ts').ColdShardPayload} ColdShardPayload
  * @typedef {import('../../types/vault.d.ts').VaultManifest} VaultManifest
  * @typedef {import('../../types/vault.d.ts').VaultRegistry} VaultRegistry
+ * @typedef {import('../../types/vault.d.ts').VaultRegistrySnapshotEntry} VaultRegistrySnapshotEntry
  * @typedef {import('../../types/vault.d.ts').VaultSnapshotInspectResult} VaultSnapshotInspectResult
  * @typedef {import('../../types/vault.d.ts').VaultSnapshotListItem} VaultSnapshotListItem
  * @typedef {import('../../types/vault.d.ts').VaultSnapshotListResult} VaultSnapshotListResult
@@ -339,7 +340,59 @@ export async function buildVaultSnapshot(options) {
     throw err;
   }
 
+  const currentRegistry = await readVaultRegistry(storeDir);
+  await syncVaultRegistry(storeDir, currentRegistry.activeSnapshotId);
+
   return manifest;
+}
+
+/**
+ * Scan valid snapshot directories under `storeDir` and return deterministic sorted summaries.
+ * @param {string} storeDir
+ * @returns {Promise<VaultRegistrySnapshotEntry[]>}
+ */
+async function scanSnapshotEntries(storeDir) {
+  if (!(await exists(storeDir))) return [];
+  /** @type {VaultRegistrySnapshotEntry[]} */
+  const entries = [];
+  for (const entry of await readdir(storeDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    const manifestPath = join(storeDir, entry.name, "manifest.json");
+    if (!(await exists(manifestPath))) continue;
+    const manifest = validateVaultManifest(JSON.parse(await readFile(manifestPath, "utf8")));
+    entries.push({
+      snapshotId: manifest.snapshotId,
+      builtAt: manifest.builtAt,
+      contentHash: manifest.contentHash,
+      moduleCount: manifest.includedModules.length,
+      packCount: manifest.packs.length,
+      totalEntries: manifest.totalEntries,
+      translatedEntries: manifest.translatedEntries,
+      shardCount: manifest.shardCount,
+      tiers: manifest.tiers,
+    });
+  }
+  entries.sort((a, b) => b.builtAt.localeCompare(a.builtAt) || a.snapshotId.localeCompare(b.snapshotId));
+  return entries;
+}
+
+/**
+ * Synchronize `registry.json` with all immutable snapshots present in `storeDir`.
+ * @param {string} storeDir
+ * @param {string | null} activeSnapshotId
+ * @returns {Promise<VaultRegistry>}
+ */
+export async function syncVaultRegistry(storeDir, activeSnapshotId) {
+  await mkdir(storeDir, { recursive: true });
+  const snapshots = await scanSnapshotEntries(storeDir);
+  const registry = validateVaultRegistry({
+    schemaVersion: VAULT_SCHEMA_VERSION,
+    activeSnapshotId: activeSnapshotId ?? null,
+    updatedAt: new Date().toISOString(),
+    snapshots,
+  });
+  await writeJsonAtomic(join(storeDir, REGISTRY_FILE), registry);
+  return registry;
 }
 
 /**
@@ -352,29 +405,13 @@ export async function listVaultSnapshots(storeDir) {
     return { storeDir, activeSnapshotId: null, snapshots: [] };
   }
   const registry = await readVaultRegistry(storeDir);
+  const scanned = await scanSnapshotEntries(storeDir);
   /** @type {VaultSnapshotListItem[]} */
-  const snapshots = [];
+  const snapshots = scanned.map(item => ({
+    ...item,
+    active: item.snapshotId === registry.activeSnapshotId,
+  }));
 
-  for (const entry of await readdir(storeDir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-    const manifestPath = join(storeDir, entry.name, "manifest.json");
-    if (!(await exists(manifestPath))) continue;
-    const manifest = validateVaultManifest(JSON.parse(await readFile(manifestPath, "utf8")));
-    snapshots.push({
-      snapshotId: manifest.snapshotId,
-      active: manifest.snapshotId === registry.activeSnapshotId,
-      builtAt: manifest.builtAt,
-      contentHash: manifest.contentHash,
-      moduleCount: manifest.includedModules.length,
-      packCount: manifest.packs.length,
-      totalEntries: manifest.totalEntries,
-      translatedEntries: manifest.translatedEntries,
-      shardCount: manifest.shardCount,
-      tiers: manifest.tiers,
-    });
-  }
-
-  snapshots.sort((a, b) => b.builtAt.localeCompare(a.builtAt) || a.snapshotId.localeCompare(b.snapshotId));
   return {
     storeDir,
     activeSnapshotId: registry.activeSnapshotId,
@@ -438,13 +475,7 @@ export async function activateVaultSnapshot(storeDir, snapshotId) {
       `Cannot activate incomplete snapshot "${snapshotId}": missing ${inspected.missingFiles.join(", ")}`,
     );
   }
-  const registry = validateVaultRegistry({
-    schemaVersion: VAULT_SCHEMA_VERSION,
-    activeSnapshotId: inspected.snapshotId,
-    updatedAt: new Date().toISOString(),
-  });
-  await writeJsonAtomic(join(storeDir, REGISTRY_FILE), registry);
-  return registry;
+  return syncVaultRegistry(storeDir, inspected.snapshotId);
 }
 
 /**
@@ -467,5 +498,6 @@ export async function deleteVaultSnapshot(storeDir, snapshotId, { activeSnapshot
     throw new Error(`Snapshot "${snapshotId}" does not exist in "${storeDir}"`);
   }
   await rm(snapDir, { recursive: true, force: true });
+  await syncVaultRegistry(storeDir, registry.activeSnapshotId);
   return { deleted: snapshotId };
 }

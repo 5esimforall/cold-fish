@@ -49,13 +49,14 @@ node tools/vault.mjs delete --store "<Foundry>/Data/cold-fish" --id "<snapshot-i
 node tools/fvtt-dev.mjs --world arenae --link cold-fish
 ```
 
-## 运行期公共 API（M2 / M3）
+## 运行期公共 API 与界面入口（M2 – M4）
 
-模组就绪后在 `game.modules.get("cold-fish").api` 暴露只读读取、分片缓存与闭包解冻接口：
+可通过合集包侧边栏顶部的**“冷库目录”**按钮、模块设置菜单中的**“打开冷库目录”**，或 `game.modules.get("cold-fish").api` 访问冷库目录、只读预览、缓存控制与闭包解冻能力：
 
-- `resolveActiveSnapshot(snapshotId?)`：按“显式参数 → 世界设置 `activeSnapshotId` → `registry.json`”解析目标冷快照
+- `openBrowser(options?)`：打开轻量 `ApplicationV2` 冷库浏览、LRU 缓存观测与 GM 快照切换窗口
+- `listSnapshots()` / `activateSnapshot(snapshotId)` / `resolveActiveSnapshot(snapshotId?)`：读取快照注册表与切换/回退当前激活冷快照
 - `getManifest(snapshotId?)` / `searchCatalog(filter?, options?)` / `getCatalogFacets(options?)` / `getCatalogEntry(uuid, options?)`
 - `readDocument(uuid, options?)`：按需拉取分片并经私有 `LruShardCache` 托管，返回隔离克隆文档与命中状态
 - `buildPreviewModel(uuid, options?)` / `openPreview(uuid, options?)`：打开独立于世界目录的 `ApplicationV2` 只读预览窗，并支持一键解冻到世界
 - `planThaw(uuid, options?)` / `thawEntry(uuid, options?)`：按拓扑序将冷条目连同同模组依赖闭包解冻为原生 Foundry 世界文档，重写内部 `@UUID` 并写入可追溯元数据
-- `getCacheStats()` / `pruneCache()` / `clearCache()`：查看或主动清理运行期分片缓存
+- `getCacheStats()` / `pruneCache()` / `clearShardCache()` / `clearCache()`：查看、清理过期分片或清空运行期缓存

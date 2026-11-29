@@ -1,0 +1,1110 @@
+// @ts-check
+
+import {
+  computeCacheHitRate,
+  isCatalogEntryThawed,
+  reconcileCatalogFilter,
+} from "../domain/catalog-index.mjs";
+import { sanitizeMediaPath } from "../domain/preview-model.mjs";
+import { isSupportedThawDocumentType } from "../domain/thaw-prepare.mjs";
+import { resolveDataRoute } from "./vault-loader.mjs";
+
+/**
+ * @typedef {import('../../../types/vault.d.ts').ColdCatalogFacets} ColdCatalogFacets
+ * @typedef {import('../../../types/vault.d.ts').ColdCatalogFilter} ColdCatalogFilter
+ * @typedef {import('../../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry
+ * @typedef {import('../../../types/vault.d.ts').LruCacheStats} LruCacheStats
+ * @typedef {import('../../../types/vault.d.ts').ThawOptions} ThawOptions
+ * @typedef {import('../../../types/vault.d.ts').ThawResult} ThawResult
+ * @typedef {import('../../../types/vault.d.ts').VaultManifest} VaultManifest
+ * @typedef {import('../../../types/vault.d.ts').VaultRegistryFetchResult} VaultRegistryFetchResult
+ * @typedef {import('../../../types/vault.d.ts').VaultRegistrySnapshotEntry} VaultRegistrySnapshotEntry
+ */
+
+const PAGE_SIZE = 50;
+const SEARCH_DEBOUNCE_MS = 120;
+const WORLD_REFRESH_DEBOUNCE_MS = 60;
+
+const WATCHED_WORLD_DOC_HOOKS = [
+  "createItem",
+  "deleteItem",
+  "createActor",
+  "deleteActor",
+  "createJournalEntry",
+  "deleteJournalEntry",
+  "createRollTable",
+  "deleteRollTable",
+  "createScene",
+  "deleteScene",
+  "createMacro",
+  "deleteMacro",
+  "createPlaylist",
+  "deletePlaylist",
+  "createCards",
+  "deleteCards",
+];
+
+/**
+ * @param {string} tag
+ * @param {string | null} [text]
+ * @param {string | null} [cls]
+ * @returns {HTMLElement}
+ */
+function el(tag, text = null, cls = null) {
+  const node = document.createElement(tag);
+  if (text !== null && text !== undefined) node.textContent = String(text);
+  if (cls) node.className = cls;
+  return node;
+}
+
+/**
+ * @param {number} bytes
+ * @returns {string}
+ */
+function formatByteSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/**
+ * @param {string} iso
+ * @returns {string}
+ */
+function formatTimestamp(iso) {
+  if (!iso) return "—";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toISOString().replace("T", " ").slice(0, 19);
+}
+
+/**
+ * @param {string} docType
+ * @returns {string}
+ */
+function iconClassForDocType(docType) {
+  switch (docType) {
+    case "Actor":
+      return "fa-solid fa-user-secret";
+    case "Item":
+      return "fa-solid fa-suitcase";
+    case "JournalEntry":
+      return "fa-solid fa-book-open";
+    case "RollTable":
+      return "fa-solid fa-table-list";
+    case "Scene":
+      return "fa-solid fa-map";
+    case "Macro":
+      return "fa-solid fa-terminal";
+    case "Playlist":
+      return "fa-solid fa-music";
+    case "Cards":
+      return "fa-solid fa-clone";
+    default:
+      return "fa-solid fa-snowflake";
+  }
+}
+
+/**
+ * @returns {typeof FoundryApplicationV2}
+ */
+function getApplicationV2Base() {
+  return /** @type {typeof FoundryApplicationV2} */ (
+    globalThis.foundry?.applications?.api?.ApplicationV2 ?? class {}
+  );
+}
+
+/**
+ * Build the Foundry V13 ApplicationV2 singleton for browsing cold packs, monitoring shard LRU telemetry,
+ * and switching immutable cold snapshots (GM).
+ * @param {{
+ *   resolveActiveSnapshot: (snapshotId?: string | null) => Promise<{ storePath: string, snapshotId: string | null }>,
+ *   getSettings: () => { vaultStorePath: string, activeSnapshotId: string | null, cacheBudgetMb: number, cacheIdleMinutes: number, allowPlayerBrowse: boolean },
+ *   listSnapshots: () => Promise<VaultRegistryFetchResult>,
+ *   activateSnapshot: (snapshotId: string | null) => Promise<{ snapshotId: string | null }>,
+ *   getManifest: (snapshotId?: string | null) => Promise<VaultManifest>,
+ *   getCatalogFacets: (options?: { snapshotId?: string | null }) => Promise<ColdCatalogFacets>,
+ *   searchCatalog: (filter?: ColdCatalogFilter, options?: { snapshotId?: string | null }) => Promise<{ total: number, entries: ColdIndexEntry[] }>,
+ *   openPreview: (uuid: string, options?: { snapshotId?: string | null }) => Promise<unknown>,
+ *   thawEntry: (uuid: string, options?: ThawOptions) => Promise<ThawResult>,
+ *   findExistingWorldDocument: (sourceUuid: string, documentType: string) => { uuid: string, id: string, document: unknown } | null,
+ *   collectThawedSourceUuids: () => Set<string>,
+ *   canThawDocumentType?: (docType: string) => boolean,
+ *   getCacheStats: () => LruCacheStats,
+ *   pruneCache: () => number,
+ *   clearShardCache: () => void,
+ *   getUser?: () => { id?: string, isGM?: boolean } | null | undefined,
+ *   getRoute?: (relPath: string) => string,
+ *   localize?: (key: string) => string,
+ *   format?: (key: string, data?: Record<string, unknown>) => string,
+ *   notify?: (level: "info" | "warn" | "error", msg: string) => void,
+ * }} deps
+ */
+export function createColdVaultBrowserAppClass(deps) {
+  const {
+    resolveActiveSnapshot,
+    getSettings,
+    listSnapshots,
+    activateSnapshot,
+    getManifest,
+    getCatalogFacets,
+    searchCatalog,
+    openPreview,
+    thawEntry,
+    findExistingWorldDocument,
+    collectThawedSourceUuids,
+    canThawDocumentType = () => true,
+    getCacheStats,
+    pruneCache,
+    clearShardCache,
+    getUser = () => globalThis.game?.user,
+    getRoute,
+    localize = key => globalThis.game?.i18n?.localize?.(key) ?? key,
+    format = (key, data = {}) => {
+      if (typeof globalThis.game?.i18n?.format === "function") {
+        return globalThis.game.i18n.format(key, data);
+      }
+      return localize(key);
+    },
+    notify = (level, msg) => globalThis.ui?.notifications?.[level]?.(msg),
+  } = deps;
+
+  const t = (/** @type {string} */ key) => localize(key);
+  const tf = (/** @type {string} */ key, /** @type {Record<string, unknown>} */ data) => format(key, data);
+
+  /**
+   * @param {string | null | undefined} src
+   * @returns {string | null}
+   */
+  function mediaUrl(src) {
+    const safe = sanitizeMediaPath(src);
+    if (!safe) return null;
+    if (/^(https?:)?\//i.test(safe)) return safe;
+    return resolveDataRoute(safe, getRoute);
+  }
+
+  const BaseApp = getApplicationV2Base();
+
+  return class ColdVaultBrowserApp extends BaseApp {
+    static DEFAULT_OPTIONS = {
+      id: "cold-fish-browser",
+      classes: ["cold-fish-app", "cold-fish-browser"],
+      window: {
+        title: "COLDFISH.Browser.Title",
+        icon: "fa-solid fa-snowflake",
+        resizable: true,
+        minimizable: true,
+      },
+      position: {
+        width: 920,
+        height: 680,
+      },
+    };
+
+    /**
+     * @param {Record<string, unknown> & { initialTab?: "catalog" | "manage" }} [options]
+     */
+    constructor(options = {}) {
+      super(options);
+      /** @type {"catalog" | "manage"} */
+      this._activeTab = options.initialTab === "manage" ? "manage" : "catalog";
+      /** @type {ColdCatalogFilter} */
+      this._filter = {
+        text: "",
+        moduleId: null,
+        collection: null,
+        documentType: null,
+        thawedState: "all",
+      };
+      this._page = 0;
+      /** @type {string | null} */
+      this._previousSnapshotId = null;
+      /** @type {HTMLElement | null} */
+      this._shellRoot = null;
+      /** @type {HTMLInputElement | null} */
+      this._searchInput = null;
+      /** @type {((tab: "catalog" | "manage") => void) | null} */
+      this._setTabImpl = null;
+      /** @type {(() => Promise<void>) | null} */
+      this._refreshSnapshotAndCatalogImpl = null;
+      /** @type {(() => Promise<void>) | null} */
+      this._refreshWorldThawedImpl = null;
+      /** @type {(() => void) | null} */
+      this._refreshTelemetryImpl = null;
+      /** @type {Array<[string, number]>} */
+      this._hookIds = [];
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      this._searchTimer = null;
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      this._worldRefreshTimer = null;
+    }
+
+    /**
+     * Switch active tab cleanly without recreating inputs or losing DOM state.
+     * @param {"catalog" | "manage"} tab
+     */
+    setTab(tab) {
+      const normalized = tab === "manage" ? "manage" : "catalog";
+      this._activeTab = normalized;
+      this._setTabImpl?.(normalized);
+    }
+
+    /**
+     * Build the persistent browser shell once per open session and update panels in-place.
+     * @returns {Promise<HTMLElement>}
+     */
+    async _renderHTML() {
+      if (this._shellRoot) {
+        return this._shellRoot;
+      }
+
+      const root = el("div", null, "cold-fish-browser-root");
+      this._shellRoot = root;
+
+      /** @type {string | null} */
+      let resolvedSnapshotId = null;
+      /** @type {VaultManifest | null} */
+      let currentManifest = null;
+      /** @type {VaultRegistryFetchResult | null} */
+      let registryState = null;
+      /** @type {ColdCatalogFacets} */
+      let currentFacets = { modules: [], collections: [], documentTypes: [] };
+      /** @type {Map<string, string>} */
+      let packLabels = new Map();
+      /** @type {Set<string>} */
+      let thawedUuids = collectThawedSourceUuids();
+      let catalogReqSeq = 0;
+      let busyThawUuid = /** @type {string | null} */ (null);
+      let switchingSnapshot = false;
+      /** @type {{ level: "info" | "error", text: string } | null} */
+      let statusBanner = null;
+
+      // Header with tabs & summary pill
+      const headerBar = el("div", null, "cf-browser-header");
+      const tabGroup = el("div", null, "cf-tab-group");
+
+      const catalogTabBtn = document.createElement("button");
+      catalogTabBtn.type = "button";
+      catalogTabBtn.className = "cf-tab-btn";
+      catalogTabBtn.setAttribute("data-tab", "catalog");
+      catalogTabBtn.textContent = t("COLDFISH.Browser.Tab.Catalog");
+
+      const manageTabBtn = document.createElement("button");
+      manageTabBtn.type = "button";
+      manageTabBtn.className = "cf-tab-btn";
+      manageTabBtn.setAttribute("data-tab", "manage");
+      manageTabBtn.textContent = t("COLDFISH.Browser.Tab.Manage");
+
+      tabGroup.append(catalogTabBtn, manageTabBtn);
+
+      const summaryPill = el("div", "", "cf-header-summary");
+      headerBar.append(tabGroup, summaryPill);
+
+      const bannerHost = el("div", null, "cf-browser-banner-host");
+
+      // Panel 1: Catalog
+      const catalogPane = el("div", null, "cf-browser-pane cf-catalog-pane");
+
+      const filterBar = el("div", null, "cf-filter-bar");
+      const searchInput = document.createElement("input");
+      searchInput.type = "search";
+      searchInput.className = "cf-filter-search";
+      searchInput.setAttribute("data-role", "search-input");
+      searchInput.setAttribute("aria-label", t("COLDFISH.Browser.Filter.SearchLabel"));
+      searchInput.placeholder = t("COLDFISH.Browser.Filter.SearchPlaceholder");
+      searchInput.value = this._filter.text ?? "";
+      this._searchInput = searchInput;
+
+      const moduleSelect = document.createElement("select");
+      moduleSelect.className = "cf-filter-select";
+      moduleSelect.setAttribute("data-role", "module-filter");
+      moduleSelect.setAttribute("aria-label", t("COLDFISH.Browser.Filter.Module"));
+
+      const packSelect = document.createElement("select");
+      packSelect.className = "cf-filter-select";
+      packSelect.setAttribute("data-role", "pack-filter");
+      packSelect.setAttribute("aria-label", t("COLDFISH.Browser.Filter.Pack"));
+
+      const typeSelect = document.createElement("select");
+      typeSelect.className = "cf-filter-select";
+      typeSelect.setAttribute("data-role", "type-filter");
+      typeSelect.setAttribute("aria-label", t("COLDFISH.Browser.Filter.DocType"));
+
+      const thawedSelect = document.createElement("select");
+      thawedSelect.className = "cf-filter-select";
+      thawedSelect.setAttribute("data-role", "thawed-filter");
+      thawedSelect.setAttribute("aria-label", t("COLDFISH.Browser.Filter.ThawedState"));
+      for (const [val, key] of [
+        ["all", "COLDFISH.Browser.Filter.StateAll"],
+        ["cold", "COLDFISH.Browser.Filter.StateCold"],
+        ["thawed", "COLDFISH.Browser.Filter.StateThawed"],
+      ]) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = t(key);
+        thawedSelect.append(opt);
+      }
+      thawedSelect.value = this._filter.thawedState ?? "all";
+
+      const resetBtn = document.createElement("button");
+      resetBtn.type = "button";
+      resetBtn.className = "cf-btn";
+      resetBtn.setAttribute("data-action", "reset-filters");
+      resetBtn.textContent = t("COLDFISH.Browser.Filter.Reset");
+
+      filterBar.append(searchInput, moduleSelect, packSelect, typeSelect, thawedSelect, resetBtn);
+
+      const countLine = el("div", "", "cf-catalog-meta");
+      const listHost = el("div", null, "cf-catalog-list");
+
+      const pagerBar = el("div", null, "cf-pager-bar");
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "cf-btn";
+      prevBtn.setAttribute("data-action", "prev-page");
+      prevBtn.textContent = `← ${t("COLDFISH.Browser.Page.Prev")}`;
+
+      const pageInfo = el("span", "", "cf-page-info");
+
+      const nextBtn = document.createElement("button");
+      nextBtn.type = "button";
+      nextBtn.className = "cf-btn";
+      nextBtn.setAttribute("data-action", "next-page");
+      nextBtn.textContent = `${t("COLDFISH.Browser.Page.Next")} →`;
+
+      pagerBar.append(prevBtn, pageInfo, nextBtn);
+      catalogPane.append(filterBar, countLine, listHost, pagerBar);
+
+      // Panel 2: Snapshots & Cache Management
+      const managePane = el("div", null, "cf-browser-pane cf-manage-pane");
+      const telemetrySection = el("section", null, "cf-panel");
+      const snapshotsSection = el("section", null, "cf-panel");
+      managePane.append(telemetrySection, snapshotsSection);
+
+      root.append(headerBar, bannerHost, catalogPane, managePane);
+
+      const renderBanner = () => {
+        bannerHost.replaceChildren();
+        if (!statusBanner) return;
+        const cls = statusBanner.level === "error" ? "cf-banner cf-banner-error" : "cf-banner cf-banner-success";
+        bannerHost.append(el("div", statusBanner.text, cls));
+      };
+
+      const renderHeaderSummary = () => {
+        const stats = getCacheStats();
+        const snapText = resolvedSnapshotId ?? t("COLDFISH.Browser.None");
+        summaryPill.textContent = tf("COLDFISH.Browser.HeaderSummary", {
+          snapshot: snapText,
+          entries: stats.entries,
+          maxEntries: stats.maxEntries,
+          used: formatByteSize(stats.bytes),
+          budget: formatByteSize(stats.maxBytes),
+        });
+      };
+
+      const renderTelemetry = () => {
+        renderHeaderSummary();
+        telemetrySection.replaceChildren();
+
+        const titleRow = el("div", null, "cf-section-head");
+        titleRow.append(el("h3", t("COLDFISH.Browser.Cache.Title"), "cf-panel-title"));
+
+        const btnRow = el("div", null, "cf-toolbar-actions");
+        const refreshStatsBtn = document.createElement("button");
+        refreshStatsBtn.type = "button";
+        refreshStatsBtn.className = "cf-btn";
+        refreshStatsBtn.setAttribute("data-action", "refresh-stats");
+        refreshStatsBtn.textContent = t("COLDFISH.Browser.Cache.Refresh");
+        refreshStatsBtn.addEventListener("click", () => renderTelemetry());
+
+        const pruneBtn = document.createElement("button");
+        pruneBtn.type = "button";
+        pruneBtn.className = "cf-btn";
+        pruneBtn.setAttribute("data-action", "prune-cache");
+        pruneBtn.textContent = t("COLDFISH.Browser.Cache.Prune");
+        pruneBtn.addEventListener("click", () => {
+          const removed = pruneCache();
+          statusBanner = {
+            level: "info",
+            text: tf("COLDFISH.Browser.Cache.PrunedNotice", { count: removed }),
+          };
+          renderBanner();
+          renderTelemetry();
+        });
+
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "cf-btn cf-btn-primary";
+        clearBtn.setAttribute("data-action", "clear-shard-cache");
+        clearBtn.textContent = t("COLDFISH.Browser.Cache.Clear");
+        clearBtn.addEventListener("click", () => {
+          clearShardCache();
+          statusBanner = { level: "info", text: t("COLDFISH.Browser.Cache.ClearedNotice") };
+          renderBanner();
+          renderTelemetry();
+        });
+
+        btnRow.append(refreshStatsBtn, pruneBtn, clearBtn);
+        titleRow.append(btnRow);
+        telemetrySection.append(titleRow);
+
+        const stats = getCacheStats();
+        const hitRate = computeCacheHitRate(stats);
+        const pct =
+          stats.maxBytes > 0 ? Math.min(100, Math.round((stats.bytes / stats.maxBytes) * 1000) / 10) : 0;
+
+        const meterWrap = el("div", null, "cf-meter-wrap");
+        const meterBar = el("div", null, "cf-meter-track");
+        const meterFill = el("div", null, "cf-meter-fill");
+        meterFill.style.width = `${pct}%`;
+        meterBar.append(meterFill);
+        meterWrap.append(
+          meterBar,
+          el(
+            "div",
+            `${formatByteSize(stats.bytes)} / ${formatByteSize(stats.maxBytes)} (${pct}%)`,
+            "cf-meter-label",
+          ),
+        );
+        telemetrySection.append(meterWrap);
+
+        const metricsGrid = el("div", null, "cf-metrics-grid");
+        const settings = getSettings();
+        const cards = [
+          [t("COLDFISH.Browser.Cache.Metric.Shards"), `${stats.entries} / ${stats.maxEntries}`],
+          [t("COLDFISH.Browser.Cache.Metric.Bytes"), `${formatByteSize(stats.bytes)} / ${formatByteSize(stats.maxBytes)}`],
+          [
+            t("COLDFISH.Browser.Cache.Metric.HitRate"),
+            hitRate !== null ? `${hitRate}% (${stats.hits}/${stats.hits + stats.misses})` : t("COLDFISH.Browser.Cache.NoLookups"),
+          ],
+          [t("COLDFISH.Browser.Cache.Metric.Evictions"), String(stats.evictions)],
+          [
+            t("COLDFISH.Browser.Cache.Metric.Expired"),
+            `${stats.expired} (${settings.cacheIdleMinutes}m TTL)`,
+          ],
+          [t("COLDFISH.Browser.Cache.Metric.Oversize"), String(stats.rejectedOversize)],
+        ];
+        for (const [label, val] of cards) {
+          const card = el("div", null, "cf-metric-card");
+          card.append(el("div", val, "cf-metric-val"), el("div", label, "cf-metric-label"));
+          metricsGrid.append(card);
+        }
+        telemetrySection.append(metricsGrid);
+      };
+
+      const renderSnapshotsPanel = () => {
+        snapshotsSection.replaceChildren();
+        const settings = getSettings();
+        const isGM = Boolean(getUser()?.isGM);
+        const regActiveId = registryState?.ok ? registryState.registry?.activeSnapshotId ?? null : null;
+        const overridden = Boolean(settings.activeSnapshotId);
+
+        const headRow = el("div", null, "cf-section-head");
+        headRow.append(el("h3", t("COLDFISH.Browser.Snapshots.Title"), "cf-panel-title"));
+
+        const headActions = el("div", null, "cf-toolbar-actions");
+        if (isGM && overridden && regActiveId) {
+          const revertBtn = document.createElement("button");
+          revertBtn.type = "button";
+          revertBtn.className = "cf-btn";
+          revertBtn.setAttribute("data-action", "revert-registry-default");
+          revertBtn.disabled = switchingSnapshot;
+          revertBtn.textContent = tf("COLDFISH.Browser.Snapshots.RevertDefault", { id: regActiveId });
+          revertBtn.addEventListener("click", async () => {
+            await handleSwitchSnapshot(null);
+          });
+          headActions.append(revertBtn);
+        }
+        if (isGM && this._previousSnapshotId && this._previousSnapshotId !== resolvedSnapshotId) {
+          const rollbackBtn = document.createElement("button");
+          rollbackBtn.type = "button";
+          rollbackBtn.className = "cf-btn";
+          rollbackBtn.setAttribute("data-action", "rollback-previous");
+          rollbackBtn.disabled = switchingSnapshot;
+          rollbackBtn.textContent = tf("COLDFISH.Browser.Snapshots.RollbackPrevious", {
+            id: this._previousSnapshotId,
+          });
+          rollbackBtn.addEventListener("click", async () => {
+            const target = this._previousSnapshotId;
+            if (target) {
+              await handleSwitchSnapshot(target);
+            }
+          });
+          headActions.append(rollbackBtn);
+        }
+
+        const refreshSnapBtn = document.createElement("button");
+        refreshSnapBtn.type = "button";
+        refreshSnapBtn.className = "cf-btn";
+        refreshSnapBtn.setAttribute("data-action", "refresh-snapshots");
+        refreshSnapBtn.textContent = t("COLDFISH.Browser.Snapshots.Refresh");
+        refreshSnapBtn.addEventListener("click", () => void refreshSnapshotAndCatalog());
+        headActions.append(refreshSnapBtn);
+        headRow.append(headActions);
+        snapshotsSection.append(headRow);
+
+        const sourceText = overridden
+          ? tf("COLDFISH.Browser.Snapshots.SourceWorldSetting", { id: settings.activeSnapshotId ?? "" })
+          : tf("COLDFISH.Browser.Snapshots.SourceRegistry", { id: regActiveId ?? t("COLDFISH.Browser.None") });
+        snapshotsSection.append(
+          el(
+            "div",
+            `${t("COLDFISH.Browser.Snapshots.StorePath")}: ${settings.vaultStorePath} · ${sourceText}`,
+            "cf-submeta",
+          ),
+        );
+
+        if (!isGM) {
+          snapshotsSection.append(el("div", t("COLDFISH.Browser.Snapshots.GmOnlyNotice"), "cf-readonly-notice"));
+          return;
+        }
+
+        if (registryState && !registryState.ok) {
+          snapshotsSection.append(
+            el(
+              "div",
+              registryState.error ?? t("COLDFISH.Browser.Snapshots.RegistryUnavailable"),
+              "cf-banner cf-banner-error",
+            ),
+          );
+          return;
+        }
+
+        /** @type {VaultRegistrySnapshotEntry[]} */
+        const snapEntries = [...(registryState?.registry?.snapshots ?? [])];
+        if (snapEntries.length === 0 && currentManifest) {
+          snapEntries.push({
+            snapshotId: currentManifest.snapshotId,
+            builtAt: currentManifest.builtAt,
+            contentHash: currentManifest.contentHash,
+            moduleCount: currentManifest.includedModules.length,
+            packCount: currentManifest.packs.length,
+            totalEntries: currentManifest.totalEntries,
+            translatedEntries: currentManifest.translatedEntries,
+            shardCount: currentManifest.shardCount,
+            tiers: currentManifest.tiers,
+          });
+        }
+
+        if (snapEntries.length === 0) {
+          snapshotsSection.append(el("p", t("COLDFISH.Browser.Snapshots.Empty"), "cf-muted"));
+          return;
+        }
+
+        const list = el("div", null, "cf-snapshot-list");
+        for (const snap of snapEntries) {
+          const isActive = snap.snapshotId === resolvedSnapshotId;
+          const card = el("div", null, `cf-snapshot-card${isActive ? " is-active" : ""}`);
+          card.setAttribute("data-snapshot-id", snap.snapshotId);
+
+          const info = el("div", null, "cf-snapshot-info");
+          const titleLine = el("div", null, "cf-snapshot-title-row");
+          titleLine.append(el("strong", snap.snapshotId));
+          if (isActive) {
+            titleLine.append(el("span", t("COLDFISH.Browser.Snapshots.ActiveBadge"), "cf-thawed-badge"));
+          }
+          for (const tier of snap.tiers) {
+            titleLine.append(el("span", tier, "cf-badge"));
+          }
+          info.append(titleLine);
+
+          const metaText = tf("COLDFISH.Browser.Snapshots.CardMeta", {
+            modules: snap.moduleCount,
+            packs: snap.packCount,
+            entries: snap.totalEntries,
+            translated: snap.translatedEntries,
+            shards: snap.shardCount,
+            builtAt: formatTimestamp(snap.builtAt),
+            hash: snap.contentHash.slice(0, 12),
+          });
+          info.append(el("div", metaText, "cf-submeta"));
+          card.append(info);
+
+          const switchBtn = document.createElement("button");
+          switchBtn.type = "button";
+          switchBtn.className = `cf-btn${isActive ? "" : " cf-btn-primary"}`;
+          switchBtn.setAttribute("data-action", "activate-snapshot");
+          switchBtn.setAttribute("data-snapshot-id", snap.snapshotId);
+          switchBtn.disabled = isActive || switchingSnapshot;
+          switchBtn.textContent = isActive
+            ? t("COLDFISH.Browser.Snapshots.InUse")
+            : t("COLDFISH.Browser.Snapshots.Activate");
+          switchBtn.addEventListener("click", async () => {
+            await handleSwitchSnapshot(snap.snapshotId);
+          });
+          card.append(switchBtn);
+          list.append(card);
+        }
+        snapshotsSection.append(list);
+      };
+
+      const populateSelectOptions = () => {
+        const modVal = this._filter.moduleId ?? "";
+        moduleSelect.replaceChildren();
+        const allMods = document.createElement("option");
+        allMods.value = "";
+        allMods.textContent = t("COLDFISH.Browser.Filter.AllModules");
+        moduleSelect.append(allMods);
+        for (const modId of currentFacets.modules) {
+          const opt = document.createElement("option");
+          opt.value = modId;
+          opt.textContent = modId;
+          moduleSelect.append(opt);
+        }
+        moduleSelect.value = modVal;
+
+        const packVal = this._filter.collection ?? "";
+        packSelect.replaceChildren();
+        const allPacks = document.createElement("option");
+        allPacks.value = "";
+        allPacks.textContent = t("COLDFISH.Browser.Filter.AllPacks");
+        packSelect.append(allPacks);
+        const visibleCols = modVal
+          ? currentFacets.collections.filter(c => c.startsWith(`${modVal}.`))
+          : currentFacets.collections;
+        for (const col of visibleCols) {
+          const opt = document.createElement("option");
+          opt.value = col;
+          const label = packLabels.get(col);
+          opt.textContent = label && label !== col ? `${label} (${col})` : col;
+          packSelect.append(opt);
+        }
+        if (packVal && visibleCols.includes(packVal)) {
+          packSelect.value = packVal;
+        } else {
+          this._filter.collection = null;
+          packSelect.value = "";
+        }
+
+        const typeVal = this._filter.documentType ?? "";
+        typeSelect.replaceChildren();
+        const allTypes = document.createElement("option");
+        allTypes.value = "";
+        allTypes.textContent = t("COLDFISH.Browser.Filter.AllTypes");
+        typeSelect.append(allTypes);
+        for (const docType of currentFacets.documentTypes) {
+          const opt = document.createElement("option");
+          opt.value = docType;
+          opt.textContent = docType;
+          typeSelect.append(opt);
+        }
+        typeSelect.value = typeVal;
+        thawedSelect.value = this._filter.thawedState ?? "all";
+        searchInput.value = this._filter.text ?? "";
+      };
+
+      const renderCatalogRows = async () => {
+        const reqId = ++catalogReqSeq;
+        if (!resolvedSnapshotId) {
+          listHost.replaceChildren(el("div", t("COLDFISH.Error.NoActiveSnapshot"), "cf-banner"));
+          countLine.textContent = "";
+          pageInfo.textContent = "0 / 0";
+          prevBtn.disabled = true;
+          nextBtn.disabled = true;
+          return;
+        }
+
+        try {
+          const result = await searchCatalog(
+            {
+              ...this._filter,
+              limit: PAGE_SIZE,
+              offset: this._page * PAGE_SIZE,
+            },
+            { snapshotId: resolvedSnapshotId },
+          );
+          if (reqId !== catalogReqSeq) return;
+
+          const totalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
+          if (this._page >= totalPages) {
+            this._page = Math.max(0, totalPages - 1);
+            if (result.total > 0) {
+              await renderCatalogRows();
+              return;
+            }
+          }
+
+          if (result.total === 0) {
+            countLine.textContent = tf("COLDFISH.Browser.CountSummaryZero", { snapshot: resolvedSnapshotId });
+            listHost.replaceChildren(el("div", t("COLDFISH.Browser.NoMatches"), "cf-banner"));
+          } else {
+            const from = this._page * PAGE_SIZE + 1;
+            const to = Math.min(result.total, from + result.entries.length - 1);
+            countLine.textContent = tf("COLDFISH.Browser.CountSummary", {
+              total: result.total,
+              from,
+              to,
+              snapshot: resolvedSnapshotId,
+            });
+            listHost.replaceChildren();
+            for (const entry of result.entries) {
+              const row = el("div", null, "cf-catalog-row");
+              row.setAttribute("data-uuid", entry.uuid);
+
+              const thumbSrc = mediaUrl(entry.img);
+              if (thumbSrc) {
+                const img = document.createElement("img");
+                img.src = thumbSrc;
+                img.alt = entry.name;
+                img.className = "cf-browser-thumb";
+                img.loading = "lazy";
+                row.append(img);
+              } else {
+                const fallbackIcon = el("div", null, "cf-browser-thumb-placeholder");
+                fallbackIcon.append(el("i", null, iconClassForDocType(entry.documentType)));
+                row.append(fallbackIcon);
+              }
+
+              const mainCol = el("div", null, "cf-browser-entry-main");
+              const titleLine = el("div", null, "cf-browser-entry-title-row");
+              titleLine.append(el("strong", entry.name, "cf-browser-entry-name"));
+              if (entry.originalName && entry.originalName !== entry.name) {
+                titleLine.append(el("span", entry.originalName, "cf-browser-original"));
+              }
+              const thawed = isCatalogEntryThawed(entry, thawedUuids);
+              if (thawed) {
+                titleLine.append(el("span", t("COLDFISH.Thaw.Badge.InWorld"), "cf-thawed-badge"));
+              }
+              mainCol.append(titleLine);
+
+              const metaLine = el("div", null, "cf-badge-row");
+              const packTitle = packLabels.get(entry.collection) ?? entry.collection;
+              metaLine.append(
+                el("span", entry.documentType, "cf-badge"),
+                el("span", packTitle, "cf-badge"),
+                el("span", entry.moduleId, "cf-badge"),
+              );
+              if (entry.deps.length > 0) {
+                metaLine.append(
+                  el("span", tf("COLDFISH.Browser.DepsBadge", { count: entry.deps.length }), "cf-badge"),
+                );
+              }
+              mainCol.append(metaLine);
+              row.append(mainCol);
+
+              const actionsCol = el("div", null, "cf-toolbar-actions");
+              const previewBtn = document.createElement("button");
+              previewBtn.type = "button";
+              previewBtn.className = "cf-btn";
+              previewBtn.setAttribute("data-action", "preview");
+              previewBtn.textContent = t("COLDFISH.Browser.Action.Preview");
+              previewBtn.addEventListener("click", async () => {
+                try {
+                  await openPreview(entry.uuid, { snapshotId: resolvedSnapshotId });
+                  renderTelemetry();
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  statusBanner = { level: "error", text: msg };
+                  renderBanner();
+                  notify("error", msg);
+                }
+              });
+              actionsCol.append(previewBtn);
+
+              if (thawed) {
+                const openWorldBtn = document.createElement("button");
+                openWorldBtn.type = "button";
+                openWorldBtn.className = "cf-btn";
+                openWorldBtn.setAttribute("data-action", "open-world");
+                openWorldBtn.textContent = t("COLDFISH.Thaw.Button.OpenWorld");
+                openWorldBtn.addEventListener("click", () => {
+                  const existing = findExistingWorldDocument(entry.uuid, entry.documentType);
+                  const sheet = /** @type {{ sheet?: { render?: (force?: boolean) => unknown } } | null} */ (
+                    existing?.document
+                  )?.sheet;
+                  sheet?.render?.(true);
+                });
+                actionsCol.append(openWorldBtn);
+              }
+
+              const supported = isSupportedThawDocumentType(entry.documentType);
+              const permitted = supported && canThawDocumentType(entry.documentType);
+              const thawBtn = document.createElement("button");
+              thawBtn.type = "button";
+              thawBtn.className = "cf-btn cf-btn-primary";
+              thawBtn.setAttribute("data-action", "thaw");
+              thawBtn.disabled = !permitted || busyThawUuid === entry.uuid;
+              thawBtn.textContent =
+                busyThawUuid === entry.uuid
+                  ? t("COLDFISH.Thaw.Button.Thawing")
+                  : t("COLDFISH.Browser.Action.Thaw");
+              if (!supported) {
+                thawBtn.title = tf("COLDFISH.Thaw.UnsupportedReason", { type: entry.documentType });
+              } else if (!permitted) {
+                thawBtn.title = t("COLDFISH.Thaw.Error.PermissionDenied");
+              }
+              thawBtn.addEventListener("click", async () => {
+                if (!permitted || busyThawUuid) return;
+                busyThawUuid = entry.uuid;
+                await renderCatalogRows();
+                try {
+                  const res = await thawEntry(entry.uuid, {
+                    snapshotId: resolvedSnapshotId,
+                    openSheet: false,
+                  });
+                  thawedUuids = collectThawedSourceUuids();
+                  const msg = tf("COLDFISH.Thaw.Success", {
+                    created: res.createdCount,
+                    reused: res.reusedCount,
+                  });
+                  statusBanner = { level: "info", text: msg };
+                  renderBanner();
+                  notify("info", msg);
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  statusBanner = { level: "error", text: msg };
+                  renderBanner();
+                  notify("error", msg);
+                } finally {
+                  busyThawUuid = null;
+                  await renderCatalogRows();
+                  renderTelemetry();
+                }
+              });
+              actionsCol.append(thawBtn);
+              row.append(actionsCol);
+              listHost.append(row);
+            }
+          }
+
+          pageInfo.textContent = `${this._page + 1} / ${totalPages}`;
+          prevBtn.disabled = this._page <= 0;
+          nextBtn.disabled = this._page + 1 >= totalPages;
+        } catch (err) {
+          if (reqId !== catalogReqSeq) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          listHost.replaceChildren(el("div", msg, "cf-banner cf-banner-error"));
+        }
+      };
+
+      const refreshSnapshotAndCatalog = async () => {
+        try {
+          const [resolved, regRes] = await Promise.all([resolveActiveSnapshot(), listSnapshots()]);
+          resolvedSnapshotId = resolved.snapshotId;
+          registryState = regRes;
+          thawedUuids = collectThawedSourceUuids();
+
+          if (resolvedSnapshotId) {
+            const [manifest, facets] = await Promise.all([
+              getManifest(resolvedSnapshotId),
+              getCatalogFacets({ snapshotId: resolvedSnapshotId }),
+            ]);
+            currentManifest = manifest;
+            currentFacets = facets;
+            packLabels = new Map(manifest.packs.map(p => [p.collection, p.label || p.collection]));
+            this._filter = reconcileCatalogFilter(this._filter, facets);
+            this._page = 0;
+          } else {
+            currentManifest = null;
+            currentFacets = { modules: [], collections: [], documentTypes: [] };
+            packLabels = new Map();
+            this._page = 0;
+          }
+        } catch (err) {
+          statusBanner = {
+            level: "error",
+            text: err instanceof Error ? err.message : String(err),
+          };
+        }
+
+        renderBanner();
+        populateSelectOptions();
+        renderTelemetry();
+        renderSnapshotsPanel();
+        await renderCatalogRows();
+      };
+
+      const handleSwitchSnapshot = async (/** @type {string | null} */ targetId) => {
+        if (switchingSnapshot) return;
+        const prev = resolvedSnapshotId;
+        switchingSnapshot = true;
+        renderSnapshotsPanel();
+        try {
+          await activateSnapshot(targetId);
+          if (prev && prev !== targetId) {
+            this._previousSnapshotId = prev;
+          }
+          await refreshSnapshotAndCatalog();
+          const msg = tf("COLDFISH.Browser.Snapshots.ActivatedNotice", {
+            id: resolvedSnapshotId ?? t("COLDFISH.Browser.None"),
+          });
+          statusBanner = { level: "info", text: msg };
+          renderBanner();
+          notify("info", msg);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          statusBanner = { level: "error", text: msg };
+          renderBanner();
+          notify("error", msg);
+        } finally {
+          switchingSnapshot = false;
+          renderSnapshotsPanel();
+        }
+      };
+
+      const applyTab = (/** @type {"catalog" | "manage"} */ tab) => {
+        this._activeTab = tab;
+        const isCatalog = tab === "catalog";
+        catalogTabBtn.classList.toggle("is-active", isCatalog);
+        manageTabBtn.classList.toggle("is-active", !isCatalog);
+        catalogTabBtn.setAttribute("aria-pressed", String(isCatalog));
+        manageTabBtn.setAttribute("aria-pressed", String(!isCatalog));
+        catalogPane.hidden = !isCatalog;
+        managePane.hidden = isCatalog;
+        if (!isCatalog) {
+          renderTelemetry();
+          renderSnapshotsPanel();
+        }
+      };
+
+      this._setTabImpl = applyTab;
+      this._refreshSnapshotAndCatalogImpl = refreshSnapshotAndCatalog;
+      this._refreshTelemetryImpl = renderTelemetry;
+      this._refreshWorldThawedImpl = async () => {
+        thawedUuids = collectThawedSourceUuids();
+        await renderCatalogRows();
+      };
+
+      catalogTabBtn.addEventListener("click", () => applyTab("catalog"));
+      manageTabBtn.addEventListener("click", () => applyTab("manage"));
+
+      searchInput.addEventListener("input", () => {
+        this._filter.text = searchInput.value;
+        this._page = 0;
+        if (this._searchTimer) clearTimeout(this._searchTimer);
+        this._searchTimer = setTimeout(() => {
+          this._searchTimer = null;
+          void renderCatalogRows();
+        }, SEARCH_DEBOUNCE_MS);
+      });
+
+      moduleSelect.addEventListener("change", () => {
+        this._filter.moduleId = moduleSelect.value || null;
+        this._filter.collection = null;
+        this._page = 0;
+        populateSelectOptions();
+        void renderCatalogRows();
+      });
+
+      packSelect.addEventListener("change", () => {
+        this._filter.collection = packSelect.value || null;
+        this._page = 0;
+        void renderCatalogRows();
+      });
+
+      typeSelect.addEventListener("change", () => {
+        this._filter.documentType = typeSelect.value || null;
+        this._page = 0;
+        void renderCatalogRows();
+      });
+
+      thawedSelect.addEventListener("change", () => {
+        const val = thawedSelect.value;
+        this._filter.thawedState = val === "thawed" || val === "cold" ? val : "all";
+        this._page = 0;
+        void renderCatalogRows();
+      });
+
+      resetBtn.addEventListener("click", () => {
+        this._filter = {
+          text: "",
+          moduleId: null,
+          collection: null,
+          documentType: null,
+          thawedState: "all",
+        };
+        this._page = 0;
+        populateSelectOptions();
+        void renderCatalogRows();
+      });
+
+      prevBtn.addEventListener("click", () => {
+        if (this._page <= 0) return;
+        this._page -= 1;
+        void renderCatalogRows();
+      });
+
+      nextBtn.addEventListener("click", () => {
+        this._page += 1;
+        void renderCatalogRows();
+      });
+
+      applyTab(this._activeTab);
+      await refreshSnapshotAndCatalog();
+      return root;
+    }
+
+    /**
+     * @param {HTMLElement} result
+     * @param {HTMLElement} content
+     */
+    _replaceHTML(result, content) {
+      if (content.firstElementChild !== result) {
+        content.replaceChildren(result);
+      }
+    }
+
+    /**
+     * Register live Foundry hooks on first render and set initial focus cleanly.
+     * @param {unknown} context
+     * @param {{ isFirstRender?: boolean }} [options]
+     */
+    _onRender(context, options) {
+      super._onRender?.(context, options);
+      if (options?.isFirstRender || this._hookIds.length === 0) {
+        this._registerLiveHooks();
+        if (this._activeTab === "catalog") {
+          this._searchInput?.focus();
+        }
+      }
+    }
+
+    _registerLiveHooks() {
+      if (this._hookIds.length > 0 || typeof globalThis.Hooks?.on !== "function") return;
+      const snapId = Hooks.on("coldFishSnapshotChanged", () => {
+        void this._refreshSnapshotAndCatalogImpl?.();
+      });
+      this._hookIds.push(["coldFishSnapshotChanged", snapId]);
+
+      const scheduleThawRefresh = () => {
+        if (this._worldRefreshTimer) clearTimeout(this._worldRefreshTimer);
+        this._worldRefreshTimer = setTimeout(() => {
+          this._worldRefreshTimer = null;
+          void this._refreshWorldThawedImpl?.();
+        }, WORLD_REFRESH_DEBOUNCE_MS);
+      };
+      for (const hookName of WATCHED_WORLD_DOC_HOOKS) {
+        this._hookIds.push([hookName, Hooks.on(hookName, scheduleThawRefresh)]);
+      }
+    }
+
+    /**
+     * Clean up hooks, timers, and shell references on close to prevent memory retention.
+     * @param {unknown} options
+     */
+    _onClose(options) {
+      super._onClose?.(options);
+      if (typeof globalThis.Hooks?.off === "function") {
+        for (const [hookName, hookId] of this._hookIds) {
+          Hooks.off(hookName, hookId);
+        }
+      }
+      this._hookIds = [];
+      if (this._searchTimer) {
+        clearTimeout(this._searchTimer);
+        this._searchTimer = null;
+      }
+      if (this._worldRefreshTimer) {
+        clearTimeout(this._worldRefreshTimer);
+        this._worldRefreshTimer = null;
+      }
+      this._shellRoot = null;
+      this._searchInput = null;
+      this._setTabImpl = null;
+      this._refreshSnapshotAndCatalogImpl = null;
+      this._refreshWorldThawedImpl = null;
+      this._refreshTelemetryImpl = null;
+    }
+  };
+}

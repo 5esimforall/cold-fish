@@ -112,10 +112,15 @@ test("main entrypoint registers settings, exposes M2 apiVersion 1 methods, and r
       "openPreview",
       "planThaw",
       "thawEntry",
+      "clearShardCache",
+      "listSnapshots",
+      "activateSnapshot",
+      "openBrowser",
     ]) {
       assert.equal(typeof modRecord.api[fnName], "function", `Expected api.${fnName} function`);
     }
 
+    assert.ok(registeredSettings.has("cold-fish.allowPlayerBrowse"));
     const initialStatus = mod.getStatus();
     assert.equal(initialStatus.moduleId, "cold-fish");
     assert.equal(initialStatus.ready, false);
@@ -124,6 +129,7 @@ test("main entrypoint registers settings, exposes M2 apiVersion 1 methods, and r
     assert.equal(initialStatus.loadedSnapshotId, null);
     assert.equal(initialStatus.catalogLoaded, false);
     assert.equal(initialStatus.catalogEntries, 0);
+    assert.equal(initialStatus.allowPlayerBrowse, true);
     assert.deepEqual(initialStatus.globalSearchPacks, []);
     assert.equal(initialStatus.cacheBudgetMb, 24);
     assert.equal(initialStatus.cacheIdleMinutes, 10);

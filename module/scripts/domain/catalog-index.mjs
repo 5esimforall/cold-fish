@@ -5,6 +5,7 @@
  * @typedef {import('../../../types/vault.d.ts').ColdCatalogFilter} ColdCatalogFilter
  * @typedef {import('../../../types/vault.d.ts').ColdCatalogSearchResult} ColdCatalogSearchResult
  * @typedef {import('../../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry
+ * @typedef {import('../../../types/vault.d.ts').LruCacheStats} LruCacheStats
  */
 
 const utf8Encoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
@@ -84,16 +85,32 @@ export function estimateUtf8Bytes(text) {
 }
 
 /**
+ * Check whether an index entry matches any UUID inside a normalized thawed-source set.
+ * @param {ColdIndexEntry} entry
+ * @param {ReadonlySet<string> | null | undefined} thawedUuids
+ * @returns {boolean}
+ */
+export function isCatalogEntryThawed(entry, thawedUuids) {
+  if (!thawedUuids || thawedUuids.size === 0) return false;
+  if (thawedUuids.has(entry.uuid)) return true;
+  return thawedUuids.has(`Compendium.${entry.moduleId}.${entry.packName}.${entry.id}`);
+}
+
+/**
  * Filter and paginate catalog entries cleanly, returning defensive clones.
  * @param {readonly ColdIndexEntry[]} entries
  * @param {ColdCatalogFilter} [filter]
+ * @param {{ thawedUuids?: ReadonlySet<string> | null }} [context]
  * @returns {ColdCatalogSearchResult}
  */
-export function searchCatalogEntries(entries, filter = {}) {
+export function searchCatalogEntries(entries, filter = {}, context = {}) {
   const moduleId = typeof filter.moduleId === "string" && filter.moduleId.trim() ? filter.moduleId.trim() : null;
   const collection = typeof filter.collection === "string" && filter.collection.trim() ? filter.collection.trim() : null;
   const documentType =
     typeof filter.documentType === "string" && filter.documentType.trim() ? filter.documentType.trim() : null;
+  const thawedState =
+    filter.thawedState === "thawed" || filter.thawedState === "cold" ? filter.thawedState : "all";
+  const thawedUuids = context.thawedUuids ?? null;
   const tokens =
     typeof filter.text === "string"
       ? filter.text.trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -105,6 +122,11 @@ export function searchCatalogEntries(entries, filter = {}) {
     if (moduleId && entry.moduleId !== moduleId) continue;
     if (collection && entry.collection !== collection) continue;
     if (documentType && entry.documentType !== documentType) continue;
+    if (thawedState !== "all") {
+      const thawed = isCatalogEntryThawed(entry, thawedUuids);
+      if (thawedState === "thawed" && !thawed) continue;
+      if (thawedState === "cold" && thawed) continue;
+    }
 
     if (tokens.length > 0) {
       const haystack = `${entry.name}\n${entry.originalName ?? ""}\n${entry.collection}\n${entry.moduleId}\n${entry.packName}\n${entry.documentType}\n${entry.uuid}`.toLowerCase();
@@ -159,4 +181,33 @@ export function extractCatalogFacets(entries) {
     collections: [...collections].sort(),
     documentTypes: [...documentTypes].sort(),
   };
+}
+
+/**
+ * Reconcile active catalog filters against a snapshot's available facets without dropping valid criteria.
+ * @param {ColdCatalogFilter} filter
+ * @param {ColdCatalogFacets} facets
+ * @returns {ColdCatalogFilter}
+ */
+export function reconcileCatalogFilter(filter, facets) {
+  const safe = filter ?? {};
+  return {
+    ...safe,
+    moduleId: safe.moduleId && facets.modules.includes(safe.moduleId) ? safe.moduleId : null,
+    collection: safe.collection && facets.collections.includes(safe.collection) ? safe.collection : null,
+    documentType: safe.documentType && facets.documentTypes.includes(safe.documentType) ? safe.documentType : null,
+    thawedState: safe.thawedState === "thawed" || safe.thawedState === "cold" ? safe.thawedState : "all",
+  };
+}
+
+/**
+ * Compute cache hit rate percentage rounded to 1 decimal place, or `null` before any lookups.
+ * @param {LruCacheStats | null | undefined} stats
+ * @returns {number | null}
+ */
+export function computeCacheHitRate(stats) {
+  if (!stats) return null;
+  const total = (stats.hits ?? 0) + (stats.misses ?? 0);
+  if (!Number.isFinite(total) || total <= 0) return null;
+  return Math.round(((stats.hits / total) * 100) * 10) / 10;
 }

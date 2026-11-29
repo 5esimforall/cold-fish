@@ -29,10 +29,23 @@ export interface VaultManifest {
   sourceDigests: Record<string, string>;
 }
 
+export interface VaultRegistrySnapshotEntry {
+  snapshotId: string;
+  builtAt: string;
+  contentHash: string;
+  moduleCount: number;
+  packCount: number;
+  totalEntries: number;
+  translatedEntries: number;
+  shardCount: number;
+  tiers: string[];
+}
+
 export interface VaultRegistry {
   schemaVersion: 1;
   activeSnapshotId: string | null;
   updatedAt: string;
+  snapshots?: VaultRegistrySnapshotEntry[];
 }
 
 export interface VaultSnapshotListItem {
@@ -186,6 +199,7 @@ export interface ColdCatalogFilter {
   moduleId?: string | null;
   collection?: string | null;
   documentType?: string | null;
+  thawedState?: "all" | "thawed" | "cold";
   limit?: number;
   offset?: number;
 }
@@ -402,7 +416,12 @@ export interface ColdVaultClient {
   fetchManifest(storePath: string, snapshotId: string): Promise<VaultManifest>;
   fetchCatalog(storePath: string, snapshotId: string): Promise<ColdIndexEntry[]>;
   fetchDeps(storePath: string, snapshotId: string): Promise<Record<string, string[]>>;
-  searchCatalog(storePath: string, snapshotId: string, filter?: ColdCatalogFilter): Promise<ColdCatalogSearchResult>;
+  searchCatalog(
+    storePath: string,
+    snapshotId: string,
+    filter?: ColdCatalogFilter,
+    context?: { thawedUuids?: ReadonlySet<string> | null },
+  ): Promise<ColdCatalogSearchResult>;
   getCatalogFacets(storePath: string, snapshotId: string): Promise<ColdCatalogFacets>;
   getCatalogEntry(storePath: string, snapshotId: string, uuid: string): Promise<ColdIndexEntry | null>;
   readDocument(storePath: string, snapshotId: string, uuid: string): Promise<ColdDocumentReadResult>;
@@ -503,4 +522,5 @@ export interface ColdThawer {
     sourceUuid: string,
     documentType: string,
   ): { uuid: string; id: string; document: unknown } | null;
+  collectThawedSourceUuids(): Set<string>;
 }

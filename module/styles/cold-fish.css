@@ -374,3 +374,311 @@
   font-size: 0.78rem;
   opacity: 0.82;
 }
+
+.cold-fish-open-btn {
+  width: 100%;
+  margin-top: 0.35rem;
+}
+
+.cold-fish-browser .window-content {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.cold-fish-browser-root {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.75rem 0.9rem;
+  height: 100%;
+  overflow: hidden;
+  font-size: 0.92rem;
+}
+
+.cold-fish-browser-root .cf-browser-header,
+.cold-fish-browser-root .cf-section-head,
+.cold-fish-browser-root .cf-pager-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cold-fish-browser-root .cf-tab-group {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.cold-fish-browser-root .cf-header-summary {
+  font-size: 0.8rem;
+  padding: 0.22rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(96, 150, 210, 0.14);
+  border: 1px solid rgba(96, 150, 210, 0.32);
+}
+
+.cold-fish-browser-root .cf-browser-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.cold-fish-browser-root .cf-browser-pane[hidden] {
+  display: none;
+}
+
+.cold-fish-browser-root .cf-manage-pane {
+  overflow-y: auto;
+  padding-right: 0.2rem;
+}
+
+.cold-fish-browser-root .cf-filter-bar {
+  display: grid;
+  grid-template-columns: minmax(180px, 2fr) repeat(4, minmax(110px, 1fr)) auto;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.cold-fish-browser-root .cf-filter-search,
+.cold-fish-browser-root .cf-filter-select {
+  min-width: 0;
+  width: 100%;
+}
+
+.cold-fish-browser-root .cf-catalog-meta {
+  font-size: 0.82rem;
+  opacity: 0.8;
+}
+
+.cold-fish-browser-root .cf-catalog-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding-right: 0.2rem;
+}
+
+.cold-fish-browser-root .cf-catalog-row,
+.cold-fish-browser-root .cf-snapshot-card {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.48rem 0.65rem;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.24);
+  background: rgba(128, 128, 128, 0.06);
+}
+
+.cold-fish-browser-root .cf-snapshot-card.is-active {
+  border-color: rgba(75, 175, 110, 0.55);
+  background: rgba(45, 130, 75, 0.1);
+}
+
+.cold-fish-browser-root .cf-browser-thumb,
+.cold-fish-browser-root .cf-browser-thumb-placeholder {
+  width: 42px;
+  height: 42px;
+  border-radius: 5px;
+  flex: 0 0 auto;
+  border: 1px solid rgba(128, 128, 128, 0.3);
+}
+
+.cold-fish-browser-root .cf-browser-thumb {
+  object-fit: cover;
+}
+
+.cold-fish-browser-root .cf-browser-thumb-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(128, 128, 128, 0.14);
+  opacity: 0.78;
+}
+
+.cold-fish-browser-root .cf-browser-entry-main,
+.cold-fish-browser-root .cf-snapshot-info {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cold-fish-browser-root .cf-browser-entry-title-row,
+.cold-fish-browser-root .cf-snapshot-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.cold-fish-browser-root .cf-browser-entry-name {
+  font-size: 0.96rem;
+}
+
+.cold-fish-browser-root .cf-browser-original {
+  font-size: 0.82rem;
+  opacity: 0.72;
+}
+
+.cold-fish-browser-root .cf-meter-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.5rem;
+}
+
+.cold-fish-browser-root .cf-meter-track {
+  flex: 1 1 auto;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.22);
+  overflow: hidden;
+}
+
+.cold-fish-browser-root .cf-meter-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #4b9ae8, #5bc0be);
+  transition: width 150ms ease;
+}
+
+.cold-fish-browser-root .cf-meter-label {
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.cold-fish-browser-root .cf-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.cold-fish-browser-root .cf-metric-card {
+  padding: 0.48rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  background: rgba(128, 128, 128, 0.08);
+}
+
+.cold-fish-browser-root .cf-metric-val {
+  font-size: 0.96rem;
+  font-weight: 700;
+}
+
+.cold-fish-browser-root .cf-metric-label {
+  font-size: 0.76rem;
+  opacity: 0.76;
+  margin-top: 0.1rem;
+}
+
+.cold-fish-browser-root .cf-snapshot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: 0.5rem;
+}
+
+.cold-fish-browser-root .cf-panel {
+  padding: 0.65rem 0.75rem;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.24);
+  background: rgba(128, 128, 128, 0.05);
+}
+
+.cold-fish-browser-root .cf-panel-title {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 600;
+}
+
+.cold-fish-browser-root .cf-btn,
+.cold-fish-browser-root .cf-tab-btn {
+  padding: 0.26rem 0.6rem;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cold-fish-browser-root .cf-tab-btn.is-active {
+  font-weight: 700;
+  outline: 1px solid rgba(96, 150, 210, 0.75);
+}
+
+.cold-fish-browser-root .cf-btn-primary {
+  font-weight: 600;
+  border: 1px solid rgba(96, 150, 210, 0.75);
+  background: rgba(96, 150, 210, 0.22);
+}
+
+.cold-fish-browser-root .cf-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.cold-fish-browser-root .cf-toolbar-actions,
+.cold-fish-browser-root .cf-badge-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.cold-fish-browser-root .cf-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.45rem;
+  font-size: 0.76rem;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.16);
+  border: 1px solid rgba(128, 128, 128, 0.28);
+}
+
+.cold-fish-browser-root .cf-thawed-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.46rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  border-radius: 999px;
+  color: #8be09f;
+  background: rgba(45, 130, 75, 0.24);
+  border: 1px solid rgba(75, 175, 110, 0.45);
+}
+
+.cold-fish-browser-root .cf-banner {
+  padding: 0.5rem 0.7rem;
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.12);
+}
+
+.cold-fish-browser-root .cf-banner-success {
+  background: rgba(45, 130, 75, 0.18);
+  border: 1px solid rgba(75, 175, 110, 0.45);
+}
+
+.cold-fish-browser-root .cf-banner-error {
+  background: rgba(190, 50, 50, 0.16);
+  border: 1px solid rgba(200, 60, 60, 0.45);
+}
+
+.cold-fish-browser-root .cf-readonly-notice {
+  margin-top: 0.45rem;
+  font-size: 0.84rem;
+  opacity: 0.86;
+  padding: 0.35rem 0.55rem;
+  border-radius: 4px;
+  background: rgba(96, 150, 210, 0.14);
+  border: 1px solid rgba(96, 150, 210, 0.32);
+}
+
+.cold-fish-browser-root .cf-submeta,
+.cold-fish-browser-root .cf-muted {
+  font-size: 0.8rem;
+  opacity: 0.76;
+}
+

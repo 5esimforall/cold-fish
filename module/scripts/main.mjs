@@ -1,6 +1,8 @@
 // @ts-check
 
+import { isSupportedThawDocumentType } from "./domain/thaw-prepare.mjs";
 import { DEFAULT_VAULT_STORE_PATH, isValidSnapshotId, normalizeVaultStorePath } from "./domain/vault-contract.mjs";
+import { createColdVaultBrowserAppClass } from "./runtime/browser-app.mjs";
 import { createColdPreviewAppClass } from "./runtime/preview-app.mjs";
 import { createColdThawer } from "./runtime/thawer.mjs";
 import { createVaultClient } from "./runtime/vault-loader.mjs";
@@ -18,6 +20,7 @@ import { createVaultClient } from "./runtime/vault-loader.mjs";
 /** @typedef {import('../../types/vault.d.ts').ThawPlan} ThawPlan */
 /** @typedef {import('../../types/vault.d.ts').ThawResult} ThawResult */
 /** @typedef {import('../../types/vault.d.ts').VaultManifest} VaultManifest */
+/** @typedef {import('../../types/vault.d.ts').VaultRegistryFetchResult} VaultRegistryFetchResult */
 
 export const MODULE_ID = "cold-fish";
 export const SETTING_VAULT_STORE_PATH = "vaultStorePath";
@@ -25,6 +28,7 @@ export const SETTING_ACTIVE_SNAPSHOT_ID = "activeSnapshotId";
 export const SETTING_GLOBAL_SEARCH_PACKS = "globalSearchPacks";
 export const SETTING_CACHE_BUDGET_MB = "cacheBudgetMb";
 export const SETTING_CACHE_IDLE_MINUTES = "cacheIdleMinutes";
+export const SETTING_ALLOW_PLAYER_BROWSE = "allowPlayerBrowse";
 
 export { DEFAULT_VAULT_STORE_PATH };
 export const DEFAULT_CACHE_BUDGET_MB = 24;
@@ -48,6 +52,8 @@ const vaultClient = createVaultClient({
 
 /** @type {InstanceType<ReturnType<typeof createColdPreviewAppClass>> | null} */
 let previewAppInstance = null;
+/** @type {InstanceType<ReturnType<typeof createColdVaultBrowserAppClass>> | null} */
+let browserAppInstance = null;
 
 /**
  * Localize a message key safely when `game.i18n` is present.
@@ -94,6 +100,73 @@ function readPositiveNumberSetting(key, fallback) {
   } catch {
     return fallback;
   }
+}
+
+/**
+ * Read a boolean setting safely with fallback before registration.
+ * @param {string} key
+ * @param {boolean} fallback
+ * @returns {boolean}
+ */
+function readBooleanSetting(key, fallback) {
+  try {
+    const value = game.settings?.get(MODULE_ID, key);
+    return typeof value === "boolean" ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Determine whether the current Foundry user can browse the cold vault.
+ * @returns {boolean}
+ */
+function canBrowse() {
+  if (game.user?.isGM) return true;
+  return readBooleanSetting(SETTING_ALLOW_PLAYER_BROWSE, true);
+}
+
+/**
+ * Determine whether the current user can create thawed documents of `docType` in the world.
+ * @param {string} docType
+ * @returns {boolean}
+ */
+function canThawDocumentType(docType) {
+  if (!isSupportedThawDocumentType(docType)) return false;
+  const user = game.user;
+  if (user?.isGM) return true;
+  /** @type {FoundryDocumentClassLike | undefined} */
+  let docCls;
+  switch (docType) {
+    case "Item":
+      docCls = globalThis.Item;
+      break;
+    case "Actor":
+      docCls = globalThis.Actor;
+      break;
+    case "JournalEntry":
+      docCls = globalThis.JournalEntry;
+      break;
+    case "RollTable":
+      docCls = globalThis.RollTable;
+      break;
+    case "Scene":
+      docCls = globalThis.Scene;
+      break;
+    case "Macro":
+      docCls = globalThis.Macro;
+      break;
+    case "Playlist":
+      docCls = globalThis.Playlist;
+      break;
+    case "Cards":
+      docCls = globalThis.Cards;
+      break;
+    default:
+      docCls = undefined;
+  }
+  if (!docCls || typeof docCls.canUserCreate !== "function") return false;
+  return Boolean(docCls.canUserCreate(user));
 }
 
 /**
@@ -193,6 +266,7 @@ export function getStatus() {
     loadedSnapshotId: loaded.catalogSnapshotId ?? loaded.manifestSnapshotId,
     catalogLoaded: loaded.catalogSnapshotId !== null,
     catalogEntries: loaded.catalogEntries,
+    allowPlayerBrowse: readBooleanSetting(SETTING_ALLOW_PLAYER_BROWSE, true),
     globalSearchPacks: readGlobalSearchPacks(),
     cacheBudgetMb: readPositiveNumberSetting(SETTING_CACHE_BUDGET_MB, DEFAULT_CACHE_BUDGET_MB),
     cacheIdleMinutes: readPositiveNumberSetting(SETTING_CACHE_IDLE_MINUTES, DEFAULT_CACHE_IDLE_MINUTES),
@@ -211,11 +285,42 @@ export function clearCache() {
   vaultClient.clearAllCaches();
 }
 
+export function clearShardCache() {
+  vaultClient.clearShardCache();
+}
+
 /**
  * @returns {number}
  */
 export function pruneCache() {
   return vaultClient.pruneCache();
+}
+
+/**
+ * Fetch available snapshot registry metadata from the configured vault store path.
+ * @returns {Promise<VaultRegistryFetchResult>}
+ */
+export function listSnapshots() {
+  return vaultClient.fetchRegistry(getNormalizedStorePath());
+}
+
+/**
+ * Switch world active snapshot override (`string`) or revert to `registry.json` default (`null` / `""`).
+ * Restricted to GM users.
+ * @param {string | null} snapshotId
+ * @returns {Promise<{ snapshotId: string | null }>}
+ */
+export async function activateSnapshot(snapshotId) {
+  if (!game.user?.isGM) {
+    throw new Error(localizeKey("COLDFISH.Browser.Error.GmOnly"));
+  }
+  const nextValue = typeof snapshotId === "string" && snapshotId.trim() ? snapshotId.trim() : "";
+  if (nextValue && !isValidSnapshotId(nextValue)) {
+    throw new Error(`Invalid snapshot ID "${nextValue}"`);
+  }
+  await game.settings?.set(MODULE_ID, SETTING_ACTIVE_SNAPSHOT_ID, nextValue);
+  const resolved = await resolveActiveSnapshot();
+  return { snapshotId: resolved.snapshotId };
 }
 
 /**
@@ -234,7 +339,9 @@ export async function getManifest(snapshotId = null) {
  */
 export async function searchCatalog(filter = {}, options = {}) {
   const ctx = await requireSnapshotContext(options);
-  return vaultClient.searchCatalog(ctx.storePath, ctx.snapshotId, filter);
+  const needsThawedSet = filter?.thawedState === "thawed" || filter?.thawedState === "cold";
+  const thawedUuids = needsThawedSet ? coldThawer.collectThawedSourceUuids() : null;
+  return vaultClient.searchCatalog(ctx.storePath, ctx.snapshotId, filter, { thawedUuids });
 }
 
 /**
@@ -327,14 +434,129 @@ export async function openPreview(uuid, options = {}) {
   return previewAppInstance;
 }
 
+/**
+ * Open (or focus) the lightweight Cold Fish ApplicationV2 catalog browser and management UI.
+ * @param {{ tab?: "catalog" | "manage" }} [options]
+ * @returns {Promise<unknown>}
+ */
+export async function openBrowser(options = {}) {
+  if (!canBrowse()) {
+    const msg = localizeKey("COLDFISH.Browser.Error.PlayerDisabled");
+    globalThis.ui?.notifications?.warn?.(msg);
+    throw new Error(msg);
+  }
+  if (!browserAppInstance) {
+    const ColdVaultBrowserApp = createColdVaultBrowserAppClass({
+      resolveActiveSnapshot,
+      getSettings: () => ({
+        vaultStorePath: getNormalizedStorePath(),
+        activeSnapshotId: readStringSetting(SETTING_ACTIVE_SNAPSHOT_ID, null),
+        cacheBudgetMb: readPositiveNumberSetting(SETTING_CACHE_BUDGET_MB, DEFAULT_CACHE_BUDGET_MB),
+        cacheIdleMinutes: readPositiveNumberSetting(SETTING_CACHE_IDLE_MINUTES, DEFAULT_CACHE_IDLE_MINUTES),
+        allowPlayerBrowse: readBooleanSetting(SETTING_ALLOW_PLAYER_BROWSE, true),
+      }),
+      listSnapshots,
+      activateSnapshot,
+      getManifest,
+      getCatalogFacets,
+      searchCatalog,
+      openPreview,
+      thawEntry,
+      findExistingWorldDocument: (sourceUuid, docType) =>
+        coldThawer.findExistingWorldDocument(sourceUuid, docType),
+      collectThawedSourceUuids: () => coldThawer.collectThawedSourceUuids(),
+      canThawDocumentType,
+      getCacheStats: () => vaultClient.getCacheStats(),
+      pruneCache,
+      clearShardCache,
+    });
+    browserAppInstance = new ColdVaultBrowserApp();
+  }
+  if (options?.tab) {
+    browserAppInstance.setTab(options.tab);
+  }
+  await browserAppInstance.render(true);
+  return browserAppInstance;
+}
+
+const BaseApplicationV2 = /** @type {typeof FoundryApplicationV2} */ (
+  globalThis.foundry?.applications?.api?.ApplicationV2 ?? class {}
+);
+
+/**
+ * Settings menu shim so clicking Cold Fish in Foundry Settings opens the singleton browser window.
+ */
+class ColdFishMenuLauncher extends BaseApplicationV2 {
+  /**
+   * @returns {Promise<unknown>}
+   */
+  async render() {
+    await openBrowser();
+    return this;
+  }
+}
+
+/**
+ * Normalize ApplicationV2 / jQuery-like hook element arguments to an `HTMLElement`.
+ * @param {unknown} html
+ * @returns {HTMLElement | null}
+ */
+function resolveHtmlElement(html) {
+  if (!html) return null;
+  if (typeof HTMLElement !== "undefined" && html instanceof HTMLElement) return html;
+  const obj = /** @type {Record<string, unknown>} */ (html);
+  if (typeof obj.querySelector === "function") return /** @type {HTMLElement} */ (html);
+  const first = /** @type {unknown[] | undefined} */ (/** @type {unknown} */ (html));
+  if (first?.[0] && typeof (/** @type {Record<string, unknown>} */ (first[0])).querySelector === "function") {
+    return /** @type {HTMLElement} */ (first[0]);
+  }
+  return null;
+}
+
+/**
+ * Attach (or remove if disallowed) the Cold Vault button inside Foundry Compendium sidebar header.
+ * @param {unknown} html
+ */
+function attachCompendiumOpenButton(html) {
+  if (typeof document === "undefined") return;
+  const rootEl = resolveHtmlElement(html);
+  if (!rootEl) return;
+
+  const existing = rootEl.querySelector(".cold-fish-open-btn");
+  if (!canBrowse()) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+
+  const actionsContainer =
+    rootEl.querySelector(".directory-header .header-actions") ?? rootEl.querySelector(".directory-header");
+  if (!actionsContainer) return;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "cold-fish-open-btn";
+  const icon = document.createElement("i");
+  icon.className = "fa-solid fa-snowflake";
+  btn.append(icon, ` ${localizeKey("COLDFISH.Browser.OpenButton")}`);
+  btn.addEventListener("click", () => {
+    void openBrowser();
+  });
+  actionsContainer.append(btn);
+}
+
 /** @type {ColdFishModuleApi} */
 export const api = {
   apiVersion: 1,
   getStatus,
   getCacheStats,
   clearCache,
+  clearShardCache,
   pruneCache,
   resolveActiveSnapshot,
+  listSnapshots,
+  activateSnapshot,
+  openBrowser,
   getManifest,
   searchCatalog,
   getCatalogFacets,
@@ -347,6 +569,14 @@ export const api = {
 };
 
 Hooks.once("init", () => {
+  const onStoreOrSnapshotChange = () => {
+    vaultClient.clearAllCaches();
+    Hooks.callAll("coldFishSnapshotChanged", {
+      snapshotId: readStringSetting(SETTING_ACTIVE_SNAPSHOT_ID, null),
+      storePath: getNormalizedStorePath(),
+    });
+  };
+
   game.settings?.register(MODULE_ID, SETTING_VAULT_STORE_PATH, {
     name: "COLDFISH.Settings.VaultStorePath.Name",
     hint: "COLDFISH.Settings.VaultStorePath.Hint",
@@ -354,7 +584,7 @@ Hooks.once("init", () => {
     config: true,
     type: String,
     default: DEFAULT_VAULT_STORE_PATH,
-    onChange: () => vaultClient.clearAllCaches(),
+    onChange: onStoreOrSnapshotChange,
   });
 
   game.settings?.register(MODULE_ID, SETTING_ACTIVE_SNAPSHOT_ID, {
@@ -364,7 +594,19 @@ Hooks.once("init", () => {
     config: true,
     type: String,
     default: "",
-    onChange: () => vaultClient.clearAllCaches(),
+    onChange: onStoreOrSnapshotChange,
+  });
+
+  game.settings?.register(MODULE_ID, SETTING_ALLOW_PLAYER_BROWSE, {
+    name: "COLDFISH.Settings.AllowPlayerBrowse.Name",
+    hint: "COLDFISH.Settings.AllowPlayerBrowse.Hint",
+    scope: "world",
+    config: true,
+    type: Boolean,
+    default: true,
+    onChange: () => {
+      globalThis.ui?.compendium?.render?.(false);
+    },
   });
 
   game.settings?.register(MODULE_ID, SETTING_GLOBAL_SEARCH_PACKS, {
@@ -396,6 +638,15 @@ Hooks.once("init", () => {
     onChange: () => reconfigureClientCache(),
   });
 
+  game.settings?.registerMenu?.(MODULE_ID, "openBrowser", {
+    name: "COLDFISH.Menu.Open.Name",
+    label: "COLDFISH.Menu.Open.Label",
+    hint: "COLDFISH.Menu.Open.Hint",
+    icon: "fa-solid fa-snowflake",
+    type: ColdFishMenuLauncher,
+    restricted: false,
+  });
+
   reconfigureClientCache();
 
   const mod = game.modules?.get(MODULE_ID);
@@ -407,4 +658,8 @@ Hooks.once("init", () => {
 Hooks.once("ready", () => {
   isReady = true;
   console.info(`${MODULE_ID} | ${game.i18n?.localize("COLDFISH.Status.Ready") ?? "Ready"}`);
+});
+
+Hooks.on("renderCompendiumDirectory", (_app, html) => {
+  attachCompendiumOpenButton(html);
 });
