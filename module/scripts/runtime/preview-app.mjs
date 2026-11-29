@@ -52,11 +52,7 @@ const RUNTIME_URL_ATTRS = new Set([
 function sanitizeRuntimeHtml(html) {
   if (typeof html !== "string" || !html) return "";
   let current = html;
-  const cleanHTML = (
-    /** @type {{ cleanHTML?: (s: string) => string } | undefined} */ (
-      globalThis.foundry?.utils
-    )
-  )?.cleanHTML;
+  const cleanHTML = typeof foundry !== "undefined" ? foundry?.utils?.cleanHTML : undefined;
   if (typeof cleanHTML === "function") {
     current = String(cleanHTML(current) ?? "");
   }
@@ -125,11 +121,13 @@ export function resolveColdTargetUuid(rawUuid) {
 }
 
 /**
- * @returns {typeof FoundryApplicationV2}
+ * @returns {typeof foundry.applications.api.ApplicationV2}
  */
 function getApplicationV2Base() {
-  return /** @type {typeof FoundryApplicationV2} */ (
-    globalThis.foundry?.applications?.api?.ApplicationV2 ?? class {}
+  return /** @type {typeof foundry.applications.api.ApplicationV2} */ (
+    typeof foundry !== "undefined" && foundry?.applications?.api?.ApplicationV2
+      ? foundry.applications.api.ApplicationV2
+      : class {}
   );
 }
 
@@ -172,13 +170,19 @@ export function createColdPreviewAppClass(deps) {
     onThaw = null,
     findExistingWorldDocument = null,
     canThawDocumentType = () => true,
-    notify = (level, msg) => globalThis.ui?.notifications?.[level]?.(msg),
-    getUser = () => globalThis.game?.user,
+    notify = (level, msg) => (typeof ui !== "undefined" ? ui?.notifications?.[level]?.(msg) : undefined),
+    getUser = () => (typeof game !== "undefined" ? game?.user : undefined),
     getRoute,
-    localize = key => globalThis.game?.i18n?.localize?.(key) ?? key,
+    localize = key => (typeof game !== "undefined" ? game?.i18n?.localize?.(key) ?? key : key),
     format = (key, data = {}) => {
-      if (typeof globalThis.game?.i18n?.format === "function") {
-        return globalThis.game.i18n.format(key, data);
+      const i18n = typeof game !== "undefined" ? game?.i18n : undefined;
+      if (typeof i18n?.format === "function") {
+        /** @type {Record<string, string>} */
+        const formatted = {};
+        for (const [k, v] of Object.entries(data)) {
+          if (v !== undefined) formatted[k] = String(v);
+        }
+        return i18n.format(key, formatted);
       }
       return localize(key);
     },
@@ -206,8 +210,13 @@ export function createColdPreviewAppClass(deps) {
   async function enrichRichHtml(rawHtml) {
     const preSanitized = sanitizeRuntimeHtml(rawHtml);
     if (!preSanitized) return "";
-    const v13Enrich = globalThis.foundry?.applications?.ux?.TextEditor?.implementation?.enrichHTML;
-    const legacyEnrich = globalThis.TextEditor?.enrichHTML;
+    const v13Enrich =
+      typeof foundry !== "undefined" ? foundry?.applications?.ux?.TextEditor?.implementation?.enrichHTML : undefined;
+    const legacyEnrich = (
+      /** @type {{ TextEditor?: { enrichHTML?: (content: string, options?: Record<string, unknown>) => Promise<string> } }} */ (
+        globalThis
+      )
+    ).TextEditor?.enrichHTML;
     const enrichFn = typeof v13Enrich === "function" ? v13Enrich : typeof legacyEnrich === "function" ? legacyEnrich : null;
     if (!enrichFn) {
       return preSanitized;
@@ -242,7 +251,7 @@ export function createColdPreviewAppClass(deps) {
     };
 
     /**
-     * @param {Record<string, unknown>} [options]
+     * @param {foundry.applications.api.ApplicationV2.DefaultOptions} [options]
      */
     constructor(options = {}) {
       super(options);
@@ -1125,24 +1134,26 @@ export function createColdPreviewAppClass(deps) {
     }
 
     /**
-     * @param {unknown} context
-     * @param {unknown} options
+     * @param {import('fvtt-types/utils').DeepPartial<foundry.applications.api.ApplicationV2.RenderContext>} context
+     * @param {import('fvtt-types/utils').DeepPartial<foundry.applications.api.ApplicationV2.RenderOptions>} [options]
+     * @returns {Promise<void>}
      */
-    _onRender(context, options) {
-      super._onRender?.(context, options);
+    _onRender(context, options = {}) {
+      const superResult = super._onRender?.(context, options);
       const titleNode = this.element?.querySelector(".window-title");
       if (titleNode) {
         titleNode.textContent = this._model
           ? `${t("COLDFISH.Preview.Title")} · ${this._model.name}`
           : t("COLDFISH.Preview.Title");
       }
+      return Promise.resolve(superResult);
     }
 
     /**
      * Release view state immediately when closed so zero document/model data persists in UI memory.
-     * @param {unknown} options
+     * @param {import('fvtt-types/utils').DeepPartial<foundry.applications.api.ApplicationV2.RenderOptions>} [options]
      */
-    _onClose(options) {
+    _onClose(options = {}) {
       super._onClose?.(options);
       this._requestSeq += 1;
       this._model = null;

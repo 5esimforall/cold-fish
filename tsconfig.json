@@ -1,5 +1,6 @@
 {
   "compilerOptions": {
+    "types": ["fvtt-types", "node"],
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",

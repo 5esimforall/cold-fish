@@ -10,6 +10,9 @@ import {
 } from "../domain/thaw-prepare.mjs";
 
 /**
+ * @typedef {import('../../../types/foundry.d.ts').ColdDocumentClassLike} ColdDocumentClassLike
+ * @typedef {import('../../../types/foundry.d.ts').ColdWorldCollectionLike} ColdWorldCollectionLike
+ * @typedef {import('../../../types/foundry.d.ts').ColdWorldDocumentLike} ColdWorldDocumentLike
  * @typedef {import('../../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry
  * @typedef {import('../../../types/vault.d.ts').ColdThawer} ColdThawer
  * @typedef {import('../../../types/vault.d.ts').ColdVaultClient} ColdVaultClient
@@ -90,49 +93,63 @@ function resolveEmbeddedTargetId(collection, existingDocs, rawId, index) {
 /**
  * Resolve default Foundry V13 world folder by ID.
  * @param {string} folderId
- * @returns {FoundryWorldDocumentLike | null | undefined}
+ * @returns {ColdWorldDocumentLike | null | undefined}
  */
 function defaultGetFolder(folderId) {
-  return globalThis.game?.folders?.get?.(folderId) ?? null;
+  const folder = typeof game !== "undefined" ? game?.folders?.get?.(folderId) : null;
+  return /** @type {ColdWorldDocumentLike | null | undefined} */ (folder ?? null);
 }
 
 /**
  * Resolve default Foundry V13 world collection by document type.
  * @param {string} documentType
- * @returns {FoundryWorldCollectionLike | null | undefined}
+ * @returns {ColdWorldCollectionLike | null | undefined}
  */
 function defaultGetWorldCollection(documentType) {
   const key = /** @type {Record<string, string>} */ (WORLD_COLLECTION_KEYS)[documentType];
-  if (!key || !globalThis.game) return null;
-  return /** @type {Record<string, FoundryWorldCollectionLike | undefined>} */ (globalThis.game)[key] ?? null;
+  if (!key || typeof game === "undefined" || !game) return null;
+  return (
+    /** @type {Record<string, ColdWorldCollectionLike | undefined>} */ (/** @type {unknown} */ (game))[key] ?? null
+  );
 }
 
 /**
  * Resolve default Foundry V13 document class constructor by document type.
  * @param {string} documentType
- * @returns {FoundryDocumentClassLike | null | undefined}
+ * @returns {ColdDocumentClassLike | null | undefined}
  */
 function defaultGetDocumentClass(documentType) {
+  /** @type {unknown} */
+  let docCls = null;
   switch (documentType) {
     case "Item":
-      return globalThis.Item ?? null;
+      docCls = typeof Item !== "undefined" ? Item : null;
+      break;
     case "Actor":
-      return globalThis.Actor ?? null;
+      docCls = typeof Actor !== "undefined" ? Actor : null;
+      break;
     case "JournalEntry":
-      return globalThis.JournalEntry ?? null;
+      docCls = typeof JournalEntry !== "undefined" ? JournalEntry : null;
+      break;
     case "RollTable":
-      return globalThis.RollTable ?? null;
+      docCls = typeof RollTable !== "undefined" ? RollTable : null;
+      break;
     case "Scene":
-      return globalThis.Scene ?? null;
+      docCls = typeof Scene !== "undefined" ? Scene : null;
+      break;
     case "Macro":
-      return globalThis.Macro ?? null;
+      docCls = typeof Macro !== "undefined" ? Macro : null;
+      break;
     case "Playlist":
-      return globalThis.Playlist ?? null;
+      docCls = typeof Playlist !== "undefined" ? Playlist : null;
+      break;
     case "Cards":
-      return globalThis.Cards ?? null;
+      docCls = typeof Cards !== "undefined" ? Cards : null;
+      break;
     default:
-      return null;
+      docCls = null;
   }
+  return /** @type {ColdDocumentClassLike | null} */ (docCls);
 }
 
 /**
@@ -157,9 +174,9 @@ function matchesSourceUuid(candidate, targetCanonical, targetShort) {
  * @param {{
  *   vaultClient: ColdVaultClient,
  *   resolveSnapshotContext: (snapshotId?: string | null) => Promise<{ storePath: string, snapshotId: string }>,
- *   getWorldCollection?: (documentType: string) => FoundryWorldCollectionLike | null | undefined,
- *   getDocumentClass?: (documentType: string) => FoundryDocumentClassLike | null | undefined,
- *   getFolder?: (folderId: string) => FoundryWorldDocumentLike | null | undefined,
+ *   getWorldCollection?: (documentType: string) => ColdWorldCollectionLike | null | undefined,
+ *   getDocumentClass?: (documentType: string) => ColdDocumentClassLike | null | undefined,
+ *   getFolder?: (folderId: string) => ColdWorldDocumentLike | null | undefined,
  *   getUser?: () => { id?: string, isGM?: boolean } | null | undefined,
  *   now?: () => string,
  *   localize?: (key: string, data?: Record<string, unknown>) => string,
@@ -173,14 +190,25 @@ export function createColdThawer(deps) {
     getWorldCollection = defaultGetWorldCollection,
     getDocumentClass = defaultGetDocumentClass,
     getFolder = defaultGetFolder,
-    getUser = () => globalThis.game?.user,
+    getUser = () => (typeof game !== "undefined" ? game?.user : undefined),
     now = () => new Date().toISOString(),
-    localize = key => globalThis.game?.i18n?.localize?.(key) ?? key,
+    localize = (key, data) => {
+      const i18n = typeof game !== "undefined" ? game?.i18n : undefined;
+      if (data && typeof i18n?.format === "function") {
+        /** @type {Record<string, string>} */
+        const formatted = {};
+        for (const [k, v] of Object.entries(data)) {
+          if (v !== undefined) formatted[k] = String(v);
+        }
+        return i18n.format(key, formatted);
+      }
+      return i18n?.localize?.(key) ?? key;
+    },
   } = deps;
 
   /**
    * Determine whether `doc` is visible to the current user (hides GM-only docs from non-GM players).
-   * @param {FoundryWorldDocumentLike | null | undefined} doc
+   * @param {ColdWorldDocumentLike | null | undefined} doc
    * @returns {boolean}
    */
   function isDocumentVisibleToUser(doc) {
@@ -238,7 +266,7 @@ export function createColdThawer(deps) {
       : sourceUuid.trim();
 
     for (const doc of docs) {
-      const typedDoc = /** @type {FoundryWorldDocumentLike} */ (doc);
+      const typedDoc = /** @type {ColdWorldDocumentLike} */ (doc);
       if (!isDocumentVisibleToUser(typedDoc)) continue;
       const flagUuid = /** @type {{ sourceUuid?: string } | undefined} */ (typedDoc?.flags?.["cold-fish"])?.sourceUuid;
       if (matchesSourceUuid(flagUuid, targetCanonical, targetShort)) {
@@ -250,7 +278,7 @@ export function createColdThawer(deps) {
     }
 
     for (const doc of docs) {
-      const typedDoc = /** @type {FoundryWorldDocumentLike} */ (doc);
+      const typedDoc = /** @type {ColdWorldDocumentLike} */ (doc);
       if (!isDocumentVisibleToUser(typedDoc)) continue;
       const compSource = typedDoc?._stats?.compendiumSource;
       if (matchesSourceUuid(compSource, targetCanonical, targetShort)) {
@@ -275,7 +303,7 @@ export function createColdThawer(deps) {
       const collection = getWorldCollection(docType);
       const docs = collectionValues(/** @type {unknown} */ (collection));
       for (const doc of docs) {
-        const typedDoc = /** @type {FoundryWorldDocumentLike} */ (doc);
+        const typedDoc = /** @type {ColdWorldDocumentLike} */ (doc);
         if (!isDocumentVisibleToUser(typedDoc)) continue;
         const candidates = [
           /** @type {{ sourceUuid?: string } | undefined} */ (typedDoc?.flags?.["cold-fish"])?.sourceUuid,
@@ -537,14 +565,14 @@ export function createColdThawer(deps) {
         ? options.folderId.trim()
         : null;
 
-    /** @type {FoundryWorldDocumentLike[]} */
+    /** @type {ColdWorldDocumentLike[]} */
     const createdDocsForRollback = [];
     /** @type {Array<{
      *   node: ThawPlanNode,
      *   rawDoc: Record<string, unknown>,
      *   indexEntry: ColdIndexEntry,
      *   beforeUuidMap: Map<string, string>,
-     *   worldDoc: FoundryWorldDocumentLike,
+     *   worldDoc: ColdWorldDocumentLike,
      *   summary: ThawDocumentSummary,
      * }>} */
     const createdEntries = [];

@@ -13,6 +13,8 @@ import {
 import { buildCanonicalUuidMap, isSupportedThawDocumentType, prepareThawDocumentData, SUPPORTED_THAW_DOCUMENT_TYPES } from "../domain/thaw-prepare.mjs";
 
 /**
+ * @typedef {import('../../../types/foundry.d.ts').ColdDocumentClassLike} ColdDocumentClassLike
+ * @typedef {import('../../../types/foundry.d.ts').QuickInsertApi} QuickInsertApi
  * @typedef {import('../../../types/vault.d.ts').ColdDocumentReadResult} ColdDocumentReadResult
  * @typedef {import('../../../types/vault.d.ts').ColdEcosystemSyncSummary} ColdEcosystemSyncSummary
  * @typedef {import('../../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry
@@ -61,9 +63,9 @@ function iconClassForDocType(docType) {
 function defaultGetActiveModuleIds() {
   /** @type {Set<string>} */
   const active = new Set();
-  const modules = globalThis.game?.modules;
+  const modules = typeof game !== "undefined" ? game?.modules : undefined;
   if (!modules || typeof modules[Symbol.iterator] !== "function") return active;
-  for (const mod of /** @type {Iterable<any>} */ (modules)) {
+  for (const mod of modules) {
     if (mod?.active && typeof mod.id === "string" && mod.id) {
       active.add(mod.id);
     }
@@ -72,18 +74,50 @@ function defaultGetActiveModuleIds() {
 }
 
 /**
+ * Resolve the Foundry global document class constructor for a supported document type.
+ * @param {string} docType
+ * @returns {unknown}
+ */
+function getGlobalDocumentClass(docType) {
+  switch (docType) {
+    case "Item":
+      return typeof Item !== "undefined" ? Item : undefined;
+    case "Actor":
+      return typeof Actor !== "undefined" ? Actor : undefined;
+    case "JournalEntry":
+      return typeof JournalEntry !== "undefined" ? JournalEntry : undefined;
+    case "RollTable":
+      return typeof RollTable !== "undefined" ? RollTable : undefined;
+    case "Scene":
+      return typeof Scene !== "undefined" ? Scene : undefined;
+    case "Macro":
+      return typeof Macro !== "undefined" ? Macro : undefined;
+    case "Playlist":
+      return typeof Playlist !== "undefined" ? Playlist : undefined;
+    case "Cards":
+      return typeof Cards !== "undefined" ? Cards : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/**
  * Collect distinct Foundry document constructors/classes that handle `fromDropData` for `docType`.
  * @param {string} docType
- * @returns {FoundryDocumentClassLike[]}
+ * @returns {ColdDocumentClassLike[]}
  */
 function defaultGetDocumentDropTargets(docType) {
-  /** @type {Set<FoundryDocumentClassLike>} */
+  /** @type {Set<ColdDocumentClassLike>} */
   const unique = new Set();
-  const cfgClass = globalThis.CONFIG?.[docType]?.documentClass;
+  const cfg =
+    typeof CONFIG !== "undefined"
+      ? /** @type {Record<string, { documentClass?: ColdDocumentClassLike } | undefined>} */ (
+          /** @type {unknown} */ (CONFIG)
+        )
+      : undefined;
+  const cfgClass = cfg?.[docType]?.documentClass;
   if (cfgClass) unique.add(cfgClass);
-  const rootGlobal = /** @type {Record<string, FoundryDocumentClassLike | undefined>} */ (
-    /** @type {unknown} */ (globalThis)
-  )[docType];
+  const rootGlobal = /** @type {ColdDocumentClassLike | undefined} */ (getGlobalDocumentClass(docType));
   if (rootGlobal?.implementation) unique.add(rootGlobal.implementation);
   if (rootGlobal) unique.add(rootGlobal);
   return [...unique];
@@ -181,11 +215,11 @@ function sealedStatesEqual(a, b) {
  *   findExistingWorldDocument: (sourceUuid: string, docType: string) => { uuid: string, id: string, document: unknown } | null,
  *   localize?: (key: string, data?: Record<string, unknown>) => string,
  *   notify?: (level: "info" | "warn" | "error", msg: string) => void,
- *   getQuickInsert?: () => any,
+ *   getQuickInsert?: () => QuickInsertApi | undefined,
  *   getTruesightCatalog?: () => any,
  *   getActiveModuleIds?: () => Set<string>,
  *   hasLivePack?: (collection: string) => boolean,
- *   getDocumentDropTargets?: (docType: string) => FoundryDocumentClassLike[],
+ *   getDocumentDropTargets?: (docType: string) => ColdDocumentClassLike[],
  * }} deps
  */
 export function createEcosystemBridge(deps) {
@@ -198,15 +232,26 @@ export function createEcosystemBridge(deps) {
     openPreview,
     thawEntry,
     findExistingWorldDocument,
-    localize = key => globalThis.game?.i18n?.localize?.(key) ?? key,
-    notify = (level, msg) => globalThis.ui?.notifications?.[level]?.(msg),
+    localize = (key, data) => {
+      const i18n = typeof game !== "undefined" ? game?.i18n : undefined;
+      if (data && typeof i18n?.format === "function") {
+        /** @type {Record<string, string>} */
+        const formatted = {};
+        for (const [k, v] of Object.entries(data)) {
+          if (v !== undefined) formatted[k] = String(v);
+        }
+        return i18n.format(key, formatted);
+      }
+      return i18n?.localize?.(key) ?? key;
+    },
+    notify = (level, msg) => (typeof ui !== "undefined" ? ui?.notifications?.[level]?.(msg) : undefined),
     getQuickInsert = () => globalThis.QuickInsert,
     getTruesightCatalog = () => {
-      const mod = globalThis.game?.modules?.get?.("truesight");
-      return mod?.active ? /** @type {{ catalog?: unknown }} */ (mod.api)?.catalog : undefined;
+      const mod = typeof game !== "undefined" ? game?.modules?.get?.("truesight") : undefined;
+      return mod?.active ? mod.api?.catalog : undefined;
     },
     getActiveModuleIds = defaultGetActiveModuleIds,
-    hasLivePack = collection => Boolean(globalThis.game?.packs?.get?.(collection)),
+    hasLivePack = collection => Boolean(typeof game !== "undefined" && game?.packs?.get?.(collection)),
     getDocumentDropTargets = defaultGetDocumentDropTargets,
   } = deps;
 
@@ -466,7 +511,7 @@ export function createEcosystemBridge(deps) {
   /**
    * Synchronize `searchLib` with the currently prepared cold search items.
    * Must remain synchronous so items are present immediately inside `QuickInsert:IndexCompleted`.
-   * @param {any} [qiOverride]
+   * @param {QuickInsertApi} [qiOverride]
    * @returns {number}
    */
   function applyQuickInsertSync(qiOverride) {
@@ -771,7 +816,7 @@ export function createEcosystemBridge(deps) {
    * Synchronous handler for `QuickInsert:IndexCompleted`.
    * Re-injects any already-prepared opted-in cold items before Truesight runs its deferred read,
    * and triggers async catalog preparation when configured but not yet hydrated.
-   * @param {any} [qiOverride]
+   * @param {QuickInsertApi} [qiOverride]
    * @returns {number}
    */
   function onQuickInsertIndexCompleted(qiOverride) {
@@ -807,7 +852,7 @@ export function createEcosystemBridge(deps) {
 
         const originalFromDropData = targetCls.fromDropData;
         /**
-         * @this {FoundryDocumentClassLike}
+         * @this {ColdDocumentClassLike}
          * @param {Record<string, unknown>} data
          * @param {Record<string, unknown>} [options]
          */

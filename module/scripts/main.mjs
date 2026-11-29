@@ -66,21 +66,28 @@ let browserAppInstance = null;
  * @returns {string}
  */
 function localizeKey(key, data) {
-  if (data && typeof game.i18n?.format === "function") {
-    return game.i18n.format(key, data);
+  const i18n = typeof game !== "undefined" ? game?.i18n : undefined;
+  if (data && typeof i18n?.format === "function") {
+    /** @type {Record<string, string>} */
+    const formatted = {};
+    for (const [k, v] of Object.entries(data)) {
+      if (v !== undefined) formatted[k] = String(v);
+    }
+    return i18n.format(key, formatted);
   }
-  return game.i18n?.localize?.(key) ?? key;
+  return i18n?.localize?.(key) ?? key;
 }
 
 /**
  * Read a world string setting safely.
- * @param {string} key
+ * @param {"vaultStorePath" | "activeSnapshotId" | "globalSearchPacks"} key
  * @param {string | null} fallback
  * @returns {string | null}
  */
 function readStringSetting(key, fallback) {
   try {
-    const value = game.settings?.get(MODULE_ID, key);
+    const settings = typeof game !== "undefined" ? game?.settings : undefined;
+    const value = settings?.get(MODULE_ID, key);
     if (typeof value === "string") {
       const trimmed = value.trim();
       return trimmed || fallback;
@@ -93,13 +100,14 @@ function readStringSetting(key, fallback) {
 
 /**
  * Read a positive number setting safely.
- * @param {string} key
+ * @param {"cacheBudgetMb" | "cacheIdleMinutes"} key
  * @param {number} fallback
  * @returns {number}
  */
 function readPositiveNumberSetting(key, fallback) {
   try {
-    const value = Number(game.settings?.get(MODULE_ID, key));
+    const settings = typeof game !== "undefined" ? game?.settings : undefined;
+    const value = Number(settings?.get(MODULE_ID, key));
     return Number.isFinite(value) && value > 0 ? value : fallback;
   } catch {
     return fallback;
@@ -108,13 +116,14 @@ function readPositiveNumberSetting(key, fallback) {
 
 /**
  * Read a boolean setting safely with fallback before registration.
- * @param {string} key
+ * @param {"allowPlayerBrowse"} key
  * @param {boolean} fallback
  * @returns {boolean}
  */
 function readBooleanSetting(key, fallback) {
   try {
-    const value = game.settings?.get(MODULE_ID, key);
+    const settings = typeof game !== "undefined" ? game?.settings : undefined;
+    const value = settings?.get(MODULE_ID, key);
     return typeof value === "boolean" ? value : fallback;
   } catch {
     return fallback;
@@ -126,7 +135,7 @@ function readBooleanSetting(key, fallback) {
  * @returns {boolean}
  */
 function canBrowse() {
-  if (game.user?.isGM) return true;
+  if (typeof game !== "undefined" && game?.user?.isGM) return true;
   return readBooleanSetting(SETTING_ALLOW_PLAYER_BROWSE, true);
 }
 
@@ -137,8 +146,8 @@ function canBrowse() {
 function assertCanBrowse(options = {}) {
   if (canBrowse()) return;
   const msg = localizeKey("COLDFISH.Browser.Error.PlayerDisabled");
-  if (options.notifyWarn) {
-    globalThis.ui?.notifications?.warn?.(msg);
+  if (options.notifyWarn && typeof ui !== "undefined") {
+    ui?.notifications?.warn?.(msg);
   }
   throw new Error(msg);
 }
@@ -150,34 +159,35 @@ function assertCanBrowse(options = {}) {
  */
 function canThawDocumentType(docType) {
   if (!isSupportedThawDocumentType(docType)) return false;
-  const user = game.user;
+  const user = typeof game !== "undefined" ? game?.user : undefined;
   if (user?.isGM) return true;
-  /** @type {FoundryDocumentClassLike | undefined} */
+  if (!user) return false;
+  /** @type {{ canUserCreate?: (user: User.Implementation) => boolean } | undefined} */
   let docCls;
   switch (docType) {
     case "Item":
-      docCls = globalThis.Item;
+      docCls = typeof Item !== "undefined" ? Item : undefined;
       break;
     case "Actor":
-      docCls = globalThis.Actor;
+      docCls = typeof Actor !== "undefined" ? Actor : undefined;
       break;
     case "JournalEntry":
-      docCls = globalThis.JournalEntry;
+      docCls = typeof JournalEntry !== "undefined" ? JournalEntry : undefined;
       break;
     case "RollTable":
-      docCls = globalThis.RollTable;
+      docCls = typeof RollTable !== "undefined" ? RollTable : undefined;
       break;
     case "Scene":
-      docCls = globalThis.Scene;
+      docCls = typeof Scene !== "undefined" ? Scene : undefined;
       break;
     case "Macro":
-      docCls = globalThis.Macro;
+      docCls = typeof Macro !== "undefined" ? Macro : undefined;
       break;
     case "Playlist":
-      docCls = globalThis.Playlist;
+      docCls = typeof Playlist !== "undefined" ? Playlist : undefined;
       break;
     case "Cards":
-      docCls = globalThis.Cards;
+      docCls = typeof Cards !== "undefined" ? Cards : undefined;
       break;
     default:
       docCls = undefined;
@@ -573,8 +583,10 @@ export async function openBrowser(options = {}) {
   return browserAppInstance;
 }
 
-const BaseApplicationV2 = /** @type {typeof FoundryApplicationV2} */ (
-  globalThis.foundry?.applications?.api?.ApplicationV2 ?? class {}
+const BaseApplicationV2 = /** @type {typeof foundry.applications.api.ApplicationV2} */ (
+  typeof foundry !== "undefined" && foundry?.applications?.api?.ApplicationV2
+    ? foundry.applications.api.ApplicationV2
+    : class {}
 );
 
 /**
@@ -582,7 +594,7 @@ const BaseApplicationV2 = /** @type {typeof FoundryApplicationV2} */ (
  */
 class ColdFishMenuLauncher extends BaseApplicationV2 {
   /**
-   * @returns {Promise<unknown>}
+   * @returns {Promise<this>}
    */
   async render() {
     try {
@@ -719,7 +731,9 @@ Hooks.once("init", () => {
         void Promise.resolve(previewAppInstance?.close?.()).catch(() => {});
         vaultClient.clearAllCaches();
       }
-      globalThis.ui?.compendium?.render?.(false);
+      if (typeof ui !== "undefined") {
+        ui?.compendium?.render?.(false);
+      }
       if (isReady) {
         void ecosystemBridge.syncEcosystem().catch(err => {
           console.warn(`${MODULE_ID} | Ecosystem sync after browse permission change failed`, err);
@@ -777,7 +791,7 @@ Hooks.once("init", () => {
   reconfigureClientCache();
 
   const mod = game.modules?.get(MODULE_ID);
-  if (mod) {
+  if (mod?.active) {
     mod.api = api;
   }
 });

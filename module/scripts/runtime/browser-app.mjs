@@ -28,7 +28,7 @@ const PAGE_SIZE = 50;
 const SEARCH_DEBOUNCE_MS = 120;
 const WORLD_REFRESH_DEBOUNCE_MS = 60;
 
-const WATCHED_WORLD_DOC_HOOKS = [
+const WATCHED_WORLD_DOC_HOOKS = /** @type {const} */ ([
   "createItem",
   "deleteItem",
   "createActor",
@@ -45,7 +45,9 @@ const WATCHED_WORLD_DOC_HOOKS = [
   "deletePlaylist",
   "createCards",
   "deleteCards",
-];
+]);
+
+/** @typedef {"coldFishSnapshotChanged" | "coldFishGlobalSearchChanged" | (typeof WATCHED_WORLD_DOC_HOOKS)[number]} BrowserHookName */
 
 /**
  * @param {string} tag
@@ -114,7 +116,7 @@ function iconClassForDocType(docType) {
  * @returns {Array<{ name: string, active: boolean }>}
  */
 function detectEcosystemPartners() {
-  const modules = globalThis.game?.modules;
+  const modules = typeof game !== "undefined" ? game?.modules : undefined;
   const isModActive = (/** @type {string} */ id) => Boolean(modules?.get?.(id)?.active);
   return [
     { name: "Quick Insert", active: Boolean(globalThis.QuickInsert || isModActive("quick-insert")) },
@@ -125,11 +127,13 @@ function detectEcosystemPartners() {
 }
 
 /**
- * @returns {typeof FoundryApplicationV2}
+ * @returns {typeof foundry.applications.api.ApplicationV2}
  */
 function getApplicationV2Base() {
-  return /** @type {typeof FoundryApplicationV2} */ (
-    globalThis.foundry?.applications?.api?.ApplicationV2 ?? class {}
+  return /** @type {typeof foundry.applications.api.ApplicationV2} */ (
+    typeof foundry !== "undefined" && foundry?.applications?.api?.ApplicationV2
+      ? foundry.applications.api.ApplicationV2
+      : class {}
   );
 }
 
@@ -182,16 +186,22 @@ export function createColdVaultBrowserAppClass(deps) {
     getGlobalSearchPacks = () => [],
     setGlobalSearchPacks = null,
     getEcosystemStatus = null,
-    getUser = () => globalThis.game?.user,
+    getUser = () => (typeof game !== "undefined" ? game?.user : undefined),
     getRoute,
-    localize = key => globalThis.game?.i18n?.localize?.(key) ?? key,
+    localize = key => (typeof game !== "undefined" ? game?.i18n?.localize?.(key) ?? key : key),
     format = (key, data = {}) => {
-      if (typeof globalThis.game?.i18n?.format === "function") {
-        return globalThis.game.i18n.format(key, data);
+      const i18n = typeof game !== "undefined" ? game?.i18n : undefined;
+      if (typeof i18n?.format === "function") {
+        /** @type {Record<string, string>} */
+        const formatted = {};
+        for (const [k, v] of Object.entries(data)) {
+          if (v !== undefined) formatted[k] = String(v);
+        }
+        return i18n.format(key, formatted);
       }
       return localize(key);
     },
-    notify = (level, msg) => globalThis.ui?.notifications?.[level]?.(msg),
+    notify = (level, msg) => (typeof ui !== "undefined" ? ui?.notifications?.[level]?.(msg) : undefined),
   } = deps;
 
   const t = (/** @type {string} */ key) => localize(key);
@@ -227,7 +237,7 @@ export function createColdVaultBrowserAppClass(deps) {
     };
 
     /**
-     * @param {Record<string, unknown> & { initialTab?: "catalog" | "manage" }} [options]
+     * @param {foundry.applications.api.ApplicationV2.DefaultOptions & { initialTab?: "catalog" | "manage" }} [options]
      */
     constructor(options = {}) {
       super(options);
@@ -258,7 +268,7 @@ export function createColdVaultBrowserAppClass(deps) {
       this._refreshTelemetryImpl = null;
       /** @type {(() => void) | null} */
       this._refreshGlobalSearchImpl = null;
-      /** @type {Array<[string, number]>} */
+      /** @type {Array<[BrowserHookName, number]>} */
       this._hookIds = [];
       /** @type {ReturnType<typeof setTimeout> | null} */
       this._searchTimer = null;
@@ -847,7 +857,7 @@ export function createColdVaultBrowserAppClass(deps) {
             const modHeader = el("div", null, "cf-whitelist-group-head");
             modHeader.append(el("strong", modTitle));
             modHeader.append(el("span", modId, "cf-badge"));
-            if (globalThis.game?.modules?.get?.(modId)?.active) {
+            if (typeof game !== "undefined" && game?.modules?.get?.(modId)?.active) {
               modHeader.append(el("span", t("COLDFISH.Browser.GlobalSearch.ModuleLiveBadge"), "cf-thawed-badge"));
             }
             groupCard.append(modHeader);
@@ -1393,21 +1403,23 @@ export function createColdVaultBrowserAppClass(deps) {
 
     /**
      * Register live Foundry hooks on first render and set initial focus cleanly.
-     * @param {unknown} context
-     * @param {{ isFirstRender?: boolean }} [options]
+     * @param {import('fvtt-types/utils').DeepPartial<foundry.applications.api.ApplicationV2.RenderContext>} context
+     * @param {import('fvtt-types/utils').DeepPartial<foundry.applications.api.ApplicationV2.RenderOptions>} [options]
+     * @returns {Promise<void>}
      */
-    _onRender(context, options) {
-      super._onRender?.(context, options);
+    _onRender(context, options = {}) {
+      const superResult = super._onRender?.(context, options);
       if (options?.isFirstRender || this._hookIds.length === 0) {
         this._registerLiveHooks();
         if (this._activeTab === "catalog") {
           this._searchInput?.focus();
         }
       }
+      return Promise.resolve(superResult);
     }
 
     _registerLiveHooks() {
-      if (this._hookIds.length > 0 || typeof globalThis.Hooks?.on !== "function") return;
+      if (this._hookIds.length > 0 || typeof Hooks === "undefined" || typeof Hooks?.on !== "function") return;
       const snapId = Hooks.on("coldFishSnapshotChanged", () => {
         if (this._switchingSnapshot || this._disposed) return;
         void this._refreshSnapshotAndCatalogImpl?.();
@@ -1436,13 +1448,13 @@ export function createColdVaultBrowserAppClass(deps) {
 
     /**
      * Clean up hooks, timers, and shell references on close to prevent memory retention.
-     * @param {unknown} options
+     * @param {import('fvtt-types/utils').DeepPartial<foundry.applications.api.ApplicationV2.RenderOptions>} [options]
      */
-    _onClose(options) {
+    _onClose(options = {}) {
       super._onClose?.(options);
       this._disposed = true;
       this._switchingSnapshot = false;
-      if (typeof globalThis.Hooks?.off === "function") {
+      if (typeof Hooks !== "undefined" && typeof Hooks?.off === "function") {
         for (const [hookName, hookId] of this._hookIds) {
           Hooks.off(hookName, hookId);
         }

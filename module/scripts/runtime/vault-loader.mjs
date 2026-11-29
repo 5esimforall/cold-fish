@@ -58,7 +58,7 @@ export function resolveDataRoute(relPath, customGetRoute) {
   if (typeof customGetRoute === "function") {
     return customGetRoute(cleaned);
   }
-  const foundryGetRoute = globalThis.foundry?.utils?.getRoute;
+  const foundryGetRoute = typeof foundry !== "undefined" ? foundry?.utils?.getRoute : undefined;
   if (typeof foundryGetRoute === "function") {
     return foundryGetRoute(cleaned);
   }
