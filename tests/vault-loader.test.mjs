@@ -389,6 +389,210 @@ test("createVaultClient loads shards on demand, deduplicates concurrent reads, i
   }
 });
 
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test("createVaultClient guards cacheEpoch, inflightShards, out-of-order catalogSlot, buildPreviewModel alignment, and trimmed UUIDs", async () => {
+  const { rootDir, dataRoot } = await buildFixtureVault();
+  const baseDisk = createDiskFetch(dataRoot);
+  /** @type {Map<string, () => Promise<any>>} */
+  const customHandlers = new Map();
+  let shardFetchCount = 0;
+
+  async function fetchImpl(url) {
+    const cleaned = url.replace(/^\/+/, "");
+    if (cleaned.includes("/shards/pack-alpha.items/")) {
+      shardFetchCount += 1;
+    }
+    const handler = customHandlers.get(cleaned);
+    if (handler) {
+      return handler();
+    }
+    return baseDisk.fetchImpl(url);
+  }
+
+  const client = createVaultClient({
+    fetchImpl,
+    cacheOptions: { maxEntries: 8, maxBytes: 50_000, idleTtlMs: 30_000 },
+  });
+
+  try {
+    // 1. Trimmed UUID lookup in getCatalogEntry and readDocument
+    const trimmedEntry = await client.getCatalogEntry(
+      "cold-fish",
+      "snap-one",
+      "  Compendium.pack-alpha.items.Item.a1  ",
+    );
+    assert.equal(trimmedEntry?.id, "a1");
+    const trimmedRead = await client.readDocument(
+      "cold-fish",
+      "snap-one",
+      "\tCompendium.pack-alpha.items.a1\n",
+    );
+    assert.equal(trimmedRead.document.name, "Dawn Blade");
+
+    // 2. cacheEpoch prevents stale in-flight shard from populating cache after clearShardCache / reconfigureCache / snapshot switch
+    client.clearShardCache();
+    const gateEpoch1 = createDeferred();
+    customHandlers.set("cold-fish/snap-one/shards/pack-alpha.items/00.json", async () => {
+      await gateEpoch1.promise;
+      return baseDisk.fetchImpl("/cold-fish/snap-one/shards/pack-alpha.items/00.json");
+    });
+    const staleClearPromise = client.readDocument(
+      "cold-fish",
+      "snap-one",
+      "Compendium.pack-alpha.items.Item.a1",
+    );
+    await new Promise(resolve => setTimeout(resolve, 10));
+    client.clearShardCache();
+    gateEpoch1.resolve();
+    const staleClearRes = await staleClearPromise;
+    assert.equal(staleClearRes.cached, false);
+    assert.equal(client.getCacheStats().entries, 0);
+
+    const gateEpoch2 = createDeferred();
+    customHandlers.set("cold-fish/snap-one/shards/pack-alpha.items/00.json", async () => {
+      await gateEpoch2.promise;
+      return baseDisk.fetchImpl("/cold-fish/snap-one/shards/pack-alpha.items/00.json");
+    });
+    const staleReconfigPromise = client.readDocument(
+      "cold-fish",
+      "snap-one",
+      "Compendium.pack-alpha.items.Item.a1",
+    );
+    await new Promise(resolve => setTimeout(resolve, 10));
+    client.reconfigureCache({ maxEntries: 6, maxBytes: 40_000, idleTtlMs: 30_000 });
+    gateEpoch2.resolve();
+    const staleReconfigRes = await staleReconfigPromise;
+    assert.equal(staleReconfigRes.cached, false);
+    assert.equal(client.getCacheStats().entries, 0);
+
+    const gateEpoch3 = createDeferred();
+    customHandlers.set("cold-fish/snap-one/shards/pack-alpha.items/00.json", async () => {
+      await gateEpoch3.promise;
+      return baseDisk.fetchImpl("/cold-fish/snap-one/shards/pack-alpha.items/00.json");
+    });
+    const staleSwitchPromise = client.readDocument(
+      "cold-fish",
+      "snap-one",
+      "Compendium.pack-alpha.items.Item.a1",
+    );
+    await new Promise(resolve => setTimeout(resolve, 10));
+    await client.fetchCatalog("cold-fish", "snap-two");
+    gateEpoch3.resolve();
+    const staleSwitchRes = await staleSwitchPromise;
+    assert.equal(staleSwitchRes.cached, false);
+    assert.equal(client.getCacheStats().entries, 0);
+    customHandlers.delete("cold-fish/snap-one/shards/pack-alpha.items/00.json");
+
+    // 3. Stale failing inflightShards promise does not delete a newer epoch's inflightShards entry
+    client.clearAllCaches();
+    shardFetchCount = 0;
+    const gateFailA = createDeferred();
+    const gateOkB = createDeferred();
+    let alphaAttempt = 0;
+    customHandlers.set("cold-fish/snap-one/shards/pack-alpha.items/00.json", async () => {
+      alphaAttempt += 1;
+      if (alphaAttempt === 1) {
+        await gateFailA.promise;
+        return { ok: false, status: 500, text: async () => "err", json: async () => ({}) };
+      }
+      await gateOkB.promise;
+      return baseDisk.fetchImpl("/cold-fish/snap-one/shards/pack-alpha.items/00.json");
+    });
+
+    const pFailA = client.readDocument("cold-fish", "snap-one", "Compendium.pack-alpha.items.Item.a1");
+    await new Promise(resolve => setTimeout(resolve, 10));
+    client.clearAllCaches();
+
+    const pOkB = client.readDocument("cold-fish", "snap-one", "Compendium.pack-alpha.items.Item.a1");
+    const pOkC = client.readDocument("cold-fish", "snap-one", "Compendium.pack-alpha.items.Item.a1");
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    gateFailA.resolve();
+    await assert.rejects(() => pFailA, /HTTP 500/);
+
+    // pOkB is still in flight; pOkD must coalesce into pOkB rather than triggering a 3rd HTTP fetch
+    const pOkD = client.readDocument("cold-fish", "snap-one", "Compendium.pack-alpha.items.Item.a1");
+    gateOkB.resolve();
+    const [resB, resC, resD] = await Promise.all([pOkB, pOkC, pOkD]);
+    assert.equal(resB.document.name, "Dawn Blade");
+    assert.equal(resC.document.name, "Dawn Blade");
+    assert.equal(resD.document.name, "Dawn Blade");
+    assert.equal(shardFetchCount, 2);
+    customHandlers.delete("cold-fish/snap-one/shards/pack-alpha.items/00.json");
+
+    // 4. Out-of-order ensureCatalogSlot: slower snap-one catalog never overwrites newer snap-two catalogSlot or wipes snap-two shards
+    client.clearAllCaches();
+    const gateCatalog1 = createDeferred();
+    customHandlers.set("cold-fish/snap-one/index/catalog.json", async () => {
+      await gateCatalog1.promise;
+      return baseDisk.fetchImpl("/cold-fish/snap-one/index/catalog.json");
+    });
+    const slowCatalog1 = client.fetchCatalog("cold-fish", "snap-one");
+    const fastCatalog2 = await client.fetchCatalog("cold-fish", "snap-two");
+    assert.ok(fastCatalog2.length > 0);
+    await client.readDocument("cold-fish", "snap-two", "Compendium.pack-alpha.items.Item.a1");
+    assert.equal(client.getCacheStats().entries, 1);
+
+    gateCatalog1.resolve();
+    await slowCatalog1;
+    assert.equal(client.getLoadedState().catalogSnapshotId, "snap-two");
+    assert.equal(client.getCacheStats().entries, 1);
+    const snapTwoHit = await client.readDocument("cold-fish", "snap-two", "Compendium.pack-alpha.items.Item.a1");
+    assert.equal(snapTwoHit.fromCache, true);
+    customHandlers.delete("cold-fish/snap-one/index/catalog.json");
+
+    // 5. buildPreviewModel validates catalogSlot matches snapshotKey even if another snapshot completes concurrently
+    client.clearAllCaches();
+    const catOneRaw = JSON.parse(await readFile(join(dataRoot, "cold-fish/snap-one/index/catalog.json"), "utf8"));
+    const catTwoRaw = JSON.parse(await readFile(join(dataRoot, "cold-fish/snap-two/index/catalog.json"), "utf8"));
+    for (const e of catOneRaw) {
+      if (e.uuid === "Compendium.pack-alpha.items.Item.a1") e.deps = ["Compendium.pack-beta.monsters.Actor.b1"];
+      if (e.uuid === "Compendium.pack-beta.monsters.Actor.b1") e.name = "Snap One Wolf";
+    }
+    for (const e of catTwoRaw) {
+      if (e.uuid === "Compendium.pack-beta.monsters.Actor.b1") e.name = "Snap Two Wolf";
+    }
+    const gateManifest1 = createDeferred();
+    customHandlers.set("cold-fish/snap-one/index/catalog.json", async () => {
+      const body = JSON.stringify(catOneRaw);
+      return { ok: true, status: 200, text: async () => body, json: async () => catOneRaw };
+    });
+    customHandlers.set("cold-fish/snap-two/index/catalog.json", async () => {
+      const body = JSON.stringify(catTwoRaw);
+      return { ok: true, status: 200, text: async () => body, json: async () => catTwoRaw };
+    });
+    customHandlers.set("cold-fish/snap-one/manifest.json", async () => {
+      await gateManifest1.promise;
+      return baseDisk.fetchImpl("/cold-fish/snap-one/manifest.json");
+    });
+
+    const previewSnapOnePromise = client.buildPreviewModel(
+      "cold-fish",
+      "snap-one",
+      "Compendium.pack-alpha.items.Item.a1",
+    );
+    await new Promise(resolve => setTimeout(resolve, 10));
+    await client.buildPreviewModel("cold-fish", "snap-two", "Compendium.pack-alpha.items.Item.a1");
+    assert.equal(client.getLoadedState().catalogSnapshotId, "snap-two");
+
+    gateManifest1.resolve();
+    const previewSnapOne = await previewSnapOnePromise;
+    assert.equal(previewSnapOne.model.deps[0]?.name, "Snap One Wolf");
+  } finally {
+    client.dispose();
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
 test("createVaultClient automatic idle prune timer runs unref'd and expires stale shards", async () => {
   const { rootDir, dataRoot } = await buildFixtureVault();
   const { fetchImpl } = createDiskFetch(dataRoot);

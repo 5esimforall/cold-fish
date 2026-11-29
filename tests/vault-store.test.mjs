@@ -294,3 +294,206 @@ test("vault-store builds deterministic immutable snapshots, checks integrity, ac
     await rm(rootDir, { recursive: true, force: true });
   }
 });
+
+test("vault-store extracts post-Babele deps, V12 RollTable & Scene note deps, normalizes 4-seg UUIDs, removes self-loops, deduplicates moduleIds, and hardens delete/scan", async () => {
+  const { rootDir, dataRoot } = await createFixtureDataRoot();
+  const storeDir = join(rootDir, "store");
+  const modDir = join(dataRoot, "modules", "t1-book");
+
+  try {
+    // Expand t1-book with journals, tables, and scenes plus updated items
+    await mkdir(join(modDir, "packs", "journals"), { recursive: true });
+    await mkdir(join(modDir, "packs", "tables"), { recursive: true });
+    await mkdir(join(modDir, "packs", "scenes"), { recursive: true });
+    await writeFile(
+      join(modDir, "module.json"),
+      JSON.stringify({
+        id: "t1-book",
+        title: "Tier 1 Book",
+        version: "1.0.0",
+        packs: [
+          { name: "items", label: "T1 Items", type: "Item", path: "packs/items" },
+          { name: "journals", label: "T1 Journals", type: "JournalEntry", path: "packs/journals" },
+          { name: "tables", label: "T1 Tables", type: "RollTable", path: "packs/tables" },
+          { name: "scenes", label: "T1 Scenes", type: "Scene", path: "packs/scenes" },
+        ],
+      }),
+    );
+
+    await writeFile(
+      join(modDir, "packs", "items", "000001.log"),
+      writeWalEntries([
+        {
+          key: "!items!it1",
+          value: {
+            _id: "it1",
+            name: "Moon Ring",
+            type: "equipment",
+            system: {
+              identifier: "",
+              // Includes 4-seg self-ref and 4-seg ref to it2
+              description: {
+                value:
+                  "<p>@UUID[Compendium.t1-book.items.it1]{Self} @UUID[Compendium.t1-book.items.it2]{Gem}</p>",
+              },
+            },
+          },
+        },
+        {
+          key: "!items!it2",
+          value: {
+            _id: "it2",
+            name: "Star Gem",
+            type: "loot",
+            system: { identifier: "star-gem", description: { value: "<p>Base</p>" } },
+          },
+        },
+        {
+          key: "!items!it3",
+          value: {
+            _id: "it3",
+            name: "Sun Crown",
+            type: "equipment",
+            system: { identifier: "sun-crown", description: { value: "<p>Crown</p>" } },
+          },
+        },
+      ]),
+    );
+
+    await writeFile(
+      join(modDir, "packs", "journals", "000001.log"),
+      writeWalEntries([
+        { key: "!journals!j1", value: { _id: "j1", name: "Map Key" } },
+        { key: "!journals!j2", value: { _id: "j2", name: "Dungeon Lore" } },
+      ]),
+    );
+
+    await writeFile(
+      join(modDir, "packs", "tables", "000001.log"),
+      writeWalEntries([
+        {
+          key: "!tables!tb1",
+          value: {
+            _id: "tb1",
+            name: "Relic Table",
+            results: [
+              { _id: "r1", type: 2, range: [1, 1], documentCollection: "t1-book.items", documentId: "it2" },
+              {
+                _id: "r2",
+                type: 2,
+                range: [2, 2],
+                documentCollection: "Compendium.t1-book.items",
+                documentId: "it3",
+              },
+            ],
+          },
+        },
+      ]),
+    );
+
+    await writeFile(
+      join(modDir, "packs", "scenes", "000001.log"),
+      writeWalEntries([
+        {
+          key: "!scenes!sc1",
+          value: {
+            _id: "sc1",
+            name: "Sunken Shrine",
+            notes: [
+              { _id: "n1", entryId: "j1", x: 10, y: 10 },
+              { _id: "n2", entryId: "Compendium.t1-book.journals.j2", x: 20, y: 20 },
+              { _id: "n3", entryId: "Compendium.external-mod.journals.JournalEntry.jx", x: 30, y: 30 },
+            ],
+          },
+        },
+      ]),
+    );
+
+    // Babele translation adds a new @UUID ref on it2 -> it3 (not present in original English doc)
+    const transDir = join(rootDir, "translations-deps");
+    await mkdir(transDir, { recursive: true });
+    await writeFile(
+      join(transDir, "t1-book.items.json"),
+      JSON.stringify({
+        entries: {
+          "Star Gem": {
+            name: "星辰宝石",
+            description: "<p>附带 @UUID[Compendium.t1-book.items.it3]{太阳王冠}</p>",
+          },
+        },
+      }),
+    );
+
+    // Plant corrupt & mismatched directories in storeDir before building/listing
+    await mkdir(join(storeDir, "corrupt-snap"), { recursive: true });
+    await writeFile(join(storeDir, "corrupt-snap", "manifest.json"), "{broken json");
+    await mkdir(join(storeDir, "mismatch-snap"), { recursive: true });
+    await writeFile(
+      join(storeDir, "mismatch-snap", "manifest.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        snapshotId: "other-id",
+        contentHash: "0".repeat(64),
+        builtAt: "2026-11-29T00:00:00.000Z",
+        createdAt: "2026-11-29T00:00:00.000Z",
+        tiers: ["tier1"],
+        includedModules: ["t1-book"],
+        packs: [],
+        totalEntries: 0,
+        translatedEntries: 0,
+        shardCount: 0,
+        indexPath: "index/catalog.json",
+        depsPath: "index/deps.json",
+        auditPath: "audit/admission.json",
+        sourceDigests: {},
+      }),
+    );
+
+    // Deduplicate moduleIds ["t1-book", "t1-book"]
+    const manifest = await buildVaultSnapshot({
+      storeDir,
+      snapshotId: "deps-snap",
+      dataRoot,
+      worldId: "testworld",
+      moduleIds: ["t1-book", "t1-book"],
+      translationDirs: [transDir],
+      builtAt: "2026-11-29T08:00:00.000Z",
+    });
+
+    assert.deepEqual(manifest.includedModules, ["t1-book"]);
+    assert.equal(manifest.totalEntries, 7);
+
+    const deps = JSON.parse(await readFile(join(storeDir, "deps-snap", "index", "deps.json"), "utf8"));
+    // 4-seg self-loop removed, 4-seg normalized to 5-seg
+    assert.deepEqual(deps["Compendium.t1-book.items.Item.it1"], ["Compendium.t1-book.items.Item.it2"]);
+    // Babele-added ref captured & normalized
+    assert.deepEqual(deps["Compendium.t1-book.items.Item.it2"], ["Compendium.t1-book.items.Item.it3"]);
+    // V12 RollTable results emitted as 5-seg canonical UUIDs
+    assert.deepEqual(deps["Compendium.t1-book.tables.RollTable.tb1"], [
+      "Compendium.t1-book.items.Item.it2",
+      "Compendium.t1-book.items.Item.it3",
+    ]);
+    // Scene notes bare journal ID & 4-seg UUID normalized to 5-seg; external excluded
+    assert.deepEqual(deps["Compendium.t1-book.scenes.Scene.sc1"], [
+      "Compendium.t1-book.journals.JournalEntry.j1",
+      "Compendium.t1-book.journals.JournalEntry.j2",
+    ]);
+
+    // List skips corrupt/mismatched directories cleanly
+    const listed = await listVaultSnapshots(storeDir);
+    assert.deepEqual(
+      listed.snapshots.map(s => s.snapshotId),
+      ["deps-snap"],
+    );
+
+    // deleteVaultSnapshot rejects non-directory files like registry.json
+    await assert.rejects(
+      () => deleteVaultSnapshot(storeDir, "registry.json"),
+      /not a snapshot directory/,
+    );
+    const regStillIntact = JSON.parse(await readFile(join(storeDir, "registry.json"), "utf8"));
+    assert.equal(regStillIntact.snapshots.length, 1);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});

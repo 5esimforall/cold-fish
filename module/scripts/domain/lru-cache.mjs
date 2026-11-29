@@ -35,6 +35,9 @@ export function createLruShardCache(options) {
   assertPositiveNumber(options.idleTtlMs, "idleTtlMs");
 
   const maxEntries = Math.floor(options.maxEntries);
+  if (maxEntries < 1) {
+    throw new Error("maxEntries must be at least 1");
+  }
   const maxBytes = options.maxBytes;
   const idleTtlMs = options.idleTtlMs;
   const now = typeof options.now === "function" ? options.now : () => Date.now();

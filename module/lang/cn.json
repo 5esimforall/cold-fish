@@ -60,6 +60,7 @@
   "COLDFISH.Browser.Cache.Metric.HitRate": "分片命中率",
   "COLDFISH.Browser.Cache.Metric.Evictions": "LRU 逐出次数",
   "COLDFISH.Browser.Cache.Metric.Expired": "TTL 过期回收",
+  "COLDFISH.Browser.Cache.ExpiredValue": "{count}（{minutes} 分钟空闲过期）",
   "COLDFISH.Browser.Cache.Metric.Oversize": "超限绕过次数",
   "COLDFISH.Browser.Snapshots.Title": "冷快照列表",
   "COLDFISH.Browser.Snapshots.Refresh": "刷新列表",

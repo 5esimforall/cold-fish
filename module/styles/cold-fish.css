@@ -1,3 +1,8 @@
+.cold-fish-app.cold-fish-preview {
+  min-width: 440px;
+  min-height: 360px;
+}
+
 .cold-fish-preview .window-content {
   padding: 0;
   overflow: hidden;
@@ -380,6 +385,11 @@
   margin-top: 0.35rem;
 }
 
+.cold-fish-app.cold-fish-browser {
+  min-width: 500px;
+  min-height: 400px;
+}
+
 .cold-fish-browser .window-content {
   padding: 0;
   overflow: hidden;
@@ -395,6 +405,7 @@
   height: 100%;
   overflow: hidden;
   font-size: 0.92rem;
+  container-type: inline-size;
 }
 
 .cold-fish-browser-root .cf-browser-header,
@@ -440,9 +451,23 @@
 
 .cold-fish-browser-root .cf-filter-bar {
   display: grid;
-  grid-template-columns: minmax(180px, 2fr) repeat(4, minmax(110px, 1fr)) auto;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
   gap: 0.4rem;
   align-items: center;
+}
+
+.cold-fish-browser-root .cf-filter-search {
+  grid-column: 1 / -1;
+}
+
+@container (min-width: 760px) {
+  .cold-fish-browser-root .cf-filter-bar {
+    grid-template-columns: minmax(180px, 2fr) repeat(4, minmax(110px, 1fr)) auto;
+  }
+
+  .cold-fish-browser-root .cf-filter-search {
+    grid-column: auto;
+  }
 }
 
 .cold-fish-browser-root .cf-filter-search,

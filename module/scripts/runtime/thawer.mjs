@@ -39,11 +39,61 @@ const WORLD_COLLECTION_KEYS = {
  */
 function collectionValues(collection) {
   if (!collection || typeof collection !== "object") return [];
+  if (Array.isArray(collection)) return /** @type {T[]} */ ([...collection]);
   const obj = /** @type {{ values?: () => Iterable<T>, contents?: T[], [Symbol.iterator]?: () => Iterator<T> }} */ (collection);
   if (typeof obj.values === "function") return [...obj.values()];
   if (Array.isArray(obj.contents)) return obj.contents;
   if (typeof obj[Symbol.iterator] === "function") return [.../** @type {Iterable<T>} */ (collection)];
   return [];
+}
+
+/**
+ * Extract the created `_id` / `id` from an embedded document or plain mock entry.
+ * @param {unknown} doc
+ * @returns {string | null}
+ */
+function getEmbeddedDocId(doc) {
+  if (!doc || typeof doc !== "object") return null;
+  const record = /** @type {{ _id?: unknown, id?: unknown }} */ (doc);
+  if (typeof record._id === "string" && record._id) return record._id;
+  if (typeof record.id === "string" && record.id) return record.id;
+  return null;
+}
+
+/**
+ * Resolve an embedded subdocument's actual created `_id` on `worldDoc`.
+ * Checks `rawId` first, then falls back to positional `index` when Phase 1 generated a fresh `_id`.
+ * @param {unknown} collection
+ * @param {readonly unknown[]} existingDocs
+ * @param {string | null} rawId
+ * @param {number} index
+ * @returns {string | null}
+ */
+function resolveEmbeddedTargetId(collection, existingDocs, rawId, index) {
+  if (rawId) {
+    if (collection && typeof collection === "object") {
+      const getter = /** @type {{ get?: (id: string) => unknown }} */ (collection).get;
+      if (typeof getter === "function") {
+        const directId = getEmbeddedDocId(getter.call(collection, rawId));
+        if (directId) return directId;
+      }
+    }
+    for (const candidate of existingDocs) {
+      const candidateId = getEmbeddedDocId(candidate);
+      if (candidateId === rawId) return candidateId;
+    }
+  }
+  const positional = index >= 0 && index < existingDocs.length ? existingDocs[index] : null;
+  return getEmbeddedDocId(positional);
+}
+
+/**
+ * Resolve default Foundry V13 world folder by ID.
+ * @param {string} folderId
+ * @returns {FoundryWorldDocumentLike | null | undefined}
+ */
+function defaultGetFolder(folderId) {
+  return globalThis.game?.folders?.get?.(folderId) ?? null;
 }
 
 /**
@@ -109,6 +159,7 @@ function matchesSourceUuid(candidate, targetCanonical, targetShort) {
  *   resolveSnapshotContext: (snapshotId?: string | null) => Promise<{ storePath: string, snapshotId: string }>,
  *   getWorldCollection?: (documentType: string) => FoundryWorldCollectionLike | null | undefined,
  *   getDocumentClass?: (documentType: string) => FoundryDocumentClassLike | null | undefined,
+ *   getFolder?: (folderId: string) => FoundryWorldDocumentLike | null | undefined,
  *   getUser?: () => { id?: string, isGM?: boolean } | null | undefined,
  *   now?: () => string,
  *   localize?: (key: string, data?: Record<string, unknown>) => string,
@@ -121,10 +172,46 @@ export function createColdThawer(deps) {
     resolveSnapshotContext,
     getWorldCollection = defaultGetWorldCollection,
     getDocumentClass = defaultGetDocumentClass,
+    getFolder = defaultGetFolder,
     getUser = () => globalThis.game?.user,
     now = () => new Date().toISOString(),
     localize = key => globalThis.game?.i18n?.localize?.(key) ?? key,
   } = deps;
+
+  /**
+   * Determine whether `doc` is visible to the current user (hides GM-only docs from non-GM players).
+   * @param {FoundryWorldDocumentLike | null | undefined} doc
+   * @returns {boolean}
+   */
+  function isDocumentVisibleToUser(doc) {
+    if (!doc) return false;
+    const user = getUser();
+    if (!user || user.isGM) return true;
+    if (typeof doc.visible === "boolean") {
+      return doc.visible;
+    }
+    if (typeof doc.testUserPermission === "function") {
+      return Boolean(doc.testUserPermission(user, "LIMITED"));
+    }
+    return true;
+  }
+
+  /**
+   * Resolve `options.folderId` only for matching-type root/sibling nodes and matching world Folder types.
+   * @param {ThawPlanNode} node
+   * @param {string | null} planRootType
+   * @param {string | null} requestedFolderId
+   * @returns {string | null}
+   */
+  function resolveNodeFolderId(node, planRootType, requestedFolderId) {
+    if (!requestedFolderId) return null;
+    if (!node.isRoot && node.documentType !== planRootType) return null;
+    const folder = getFolder(requestedFolderId);
+    if (folder && folder.type !== node.documentType) {
+      return null;
+    }
+    return requestedFolderId;
+  }
 
   /**
    * Find an existing world document previously thawed or imported from `sourceUuid`.
@@ -151,20 +238,26 @@ export function createColdThawer(deps) {
       : sourceUuid.trim();
 
     for (const doc of docs) {
-      const flagUuid = /** @type {{ sourceUuid?: string } | undefined} */ (doc?.flags?.["cold-fish"])?.sourceUuid;
+      const typedDoc = /** @type {FoundryWorldDocumentLike} */ (doc);
+      if (!isDocumentVisibleToUser(typedDoc)) continue;
+      const flagUuid = /** @type {{ sourceUuid?: string } | undefined} */ (typedDoc?.flags?.["cold-fish"])?.sourceUuid;
       if (matchesSourceUuid(flagUuid, targetCanonical, targetShort)) {
-        const id = String(doc.id ?? "");
-        const worldUuid = typeof doc.uuid === "string" && doc.uuid ? doc.uuid : `${documentType}.${id}`;
-        return { uuid: worldUuid, id, document: doc };
+        const id = String(typedDoc.id ?? "");
+        const worldUuid =
+          typeof typedDoc.uuid === "string" && typedDoc.uuid ? typedDoc.uuid : `${documentType}.${id}`;
+        return { uuid: worldUuid, id, document: typedDoc };
       }
     }
 
     for (const doc of docs) {
-      const compSource = doc?._stats?.compendiumSource;
+      const typedDoc = /** @type {FoundryWorldDocumentLike} */ (doc);
+      if (!isDocumentVisibleToUser(typedDoc)) continue;
+      const compSource = typedDoc?._stats?.compendiumSource;
       if (matchesSourceUuid(compSource, targetCanonical, targetShort)) {
-        const id = String(doc.id ?? "");
-        const worldUuid = typeof doc.uuid === "string" && doc.uuid ? doc.uuid : `${documentType}.${id}`;
-        return { uuid: worldUuid, id, document: doc };
+        const id = String(typedDoc.id ?? "");
+        const worldUuid =
+          typeof typedDoc.uuid === "string" && typedDoc.uuid ? typedDoc.uuid : `${documentType}.${id}`;
+        return { uuid: worldUuid, id, document: typedDoc };
       }
     }
 
@@ -182,9 +275,11 @@ export function createColdThawer(deps) {
       const collection = getWorldCollection(docType);
       const docs = collectionValues(/** @type {unknown} */ (collection));
       for (const doc of docs) {
+        const typedDoc = /** @type {FoundryWorldDocumentLike} */ (doc);
+        if (!isDocumentVisibleToUser(typedDoc)) continue;
         const candidates = [
-          /** @type {{ sourceUuid?: string } | undefined} */ (doc?.flags?.["cold-fish"])?.sourceUuid,
-          doc?._stats?.compendiumSource,
+          /** @type {{ sourceUuid?: string } | undefined} */ (typedDoc?.flags?.["cold-fish"])?.sourceUuid,
+          typedDoc?._stats?.compendiumSource,
         ];
         for (const raw of candidates) {
           if (typeof raw !== "string" || !raw.trim()) continue;
@@ -234,14 +329,37 @@ export function createColdThawer(deps) {
       byShortUuid.set(`Compendium.${entry.moduleId}.${entry.packName}.${entry.id}`, entry);
     }
 
+    /**
+     * Canonicalize 4-segment intra-module UUIDs against the catalog index while keeping embedded sub-paths.
+     * @param {string} rawUuid
+     * @returns {string}
+     */
+    const normalizeUuid = rawUuid => {
+      if (typeof rawUuid !== "string") return rawUuid;
+      const trimmed = rawUuid.trim();
+      const parsed = parseCompendiumUuid(trimmed);
+      if (!parsed) return trimmed;
+      if (parsed.docType) {
+        const primary = `Compendium.${parsed.moduleId}.${parsed.packName}.${parsed.docType}.${parsed.docId}`;
+        if (trimmed === primary) {
+          return byUuid.get(primary)?.uuid ?? trimmed;
+        }
+        return trimmed;
+      }
+      const shortUuid = `Compendium.${parsed.moduleId}.${parsed.packName}.${parsed.docId}`;
+      return byShortUuid.get(shortUuid)?.uuid ?? byUuid.get(trimmed)?.uuid ?? trimmed;
+    };
+
     const resolution = resolveIntraModuleClosure(
       rootEntry.uuid,
       rootEntry.moduleId,
       candidateUuid => {
         const entry = byUuid.get(candidateUuid) ?? byShortUuid.get(candidateUuid);
         if (!entry) return null;
-        return depsMap[entry.uuid] ?? entry.deps ?? [];
+        const shortUuid = `Compendium.${entry.moduleId}.${entry.packName}.${entry.id}`;
+        return depsMap[entry.uuid] ?? depsMap[shortUuid] ?? entry.deps ?? [];
       },
+      { normalizeUuid },
     );
 
     /** @type {Set<string>} */
@@ -403,13 +521,21 @@ export function createColdThawer(deps) {
     for (const node of plan.nodes) {
       if (node.action === "reuse" && node.existingWorldUuid) {
         pairList.push({ sourceUuid: node.uuid, worldUuid: node.existingWorldUuid });
-        const srcId = node.uuid.split(".").pop();
-        const dstId = node.existingWorldUuid.split(".").pop();
-        if (srcId && dstId) {
-          shortIdMap.set(srcId, dstId);
+        if (node.documentType === "JournalEntry") {
+          const srcId = node.uuid.split(".").pop();
+          const dstId = node.existingWorldUuid.split(".").pop();
+          if (srcId && dstId) {
+            shortIdMap.set(srcId, dstId);
+          }
         }
       }
     }
+
+    const planRootType = plan.nodes.find(n => n.isRoot)?.documentType ?? null;
+    const requestedFolderId =
+      typeof options.folderId === "string" && options.folderId.trim()
+        ? options.folderId.trim()
+        : null;
 
     /** @type {FoundryWorldDocumentLike[]} */
     const createdDocsForRollback = [];
@@ -456,7 +582,7 @@ export function createColdThawer(deps) {
           contentHash: manifest.contentHash,
           rootSourceUuid: plan.rootUuid,
           role: node.isRoot ? "root" : "dependency",
-          folderId: options.folderId ?? null,
+          folderId: resolveNodeFolderId(node, planRootType, requestedFolderId),
           thawedAt,
           uuidMap: beforeUuidMap,
           shortIdMap,
@@ -482,7 +608,7 @@ export function createColdThawer(deps) {
             : `${node.documentType}.${worldId}`;
 
         pairList.push({ sourceUuid: node.uuid, worldUuid });
-        if (readRes.entry.id && worldId) {
+        if (node.documentType === "JournalEntry" && readRes.entry.id && worldId) {
           shortIdMap.set(readRes.entry.id, worldId);
         }
 
@@ -522,8 +648,45 @@ export function createColdThawer(deps) {
           fullUuidMap,
           shortIdMap,
         );
-        if (patch && typeof item.worldDoc.update === "function") {
-          await item.worldDoc.update(patch);
+        if (!patch) continue;
+
+        let didUpdate = false;
+        if (Object.keys(patch.topLevelUpdate).length > 0 && typeof item.worldDoc.update === "function") {
+          await item.worldDoc.update(patch.topLevelUpdate);
+          didUpdate = true;
+        }
+
+        for (const colPatch of patch.embeddedUpdates) {
+          const collection = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (item.worldDoc))[colPatch.fieldName];
+          const existingDocs = collectionValues(collection);
+          /** @type {Record<string, unknown>[]} */
+          const resolvedUpdates = [];
+
+          for (const elemPatch of colPatch.updates) {
+            const targetId = resolveEmbeddedTargetId(
+              collection,
+              existingDocs,
+              elemPatch.rawId,
+              elemPatch.index,
+            );
+            if (!targetId) continue;
+            resolvedUpdates.push({
+              _id: targetId,
+              ...elemPatch.fields,
+            });
+          }
+
+          if (resolvedUpdates.length === 0) continue;
+          if (typeof item.worldDoc.updateEmbeddedDocuments === "function") {
+            await item.worldDoc.updateEmbeddedDocuments(colPatch.embeddedName, resolvedUpdates);
+            didUpdate = true;
+          } else if (typeof item.worldDoc.update === "function") {
+            await item.worldDoc.update({ [colPatch.fieldName]: resolvedUpdates });
+            didUpdate = true;
+          }
+        }
+
+        if (didUpdate) {
           item.summary.updatedForCycle = true;
           cyclePatchedCount += 1;
         }

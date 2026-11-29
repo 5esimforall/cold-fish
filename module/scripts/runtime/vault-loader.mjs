@@ -100,6 +100,10 @@ export function createVaultClient(options = {}) {
 
   /** @type {LruShardCache<{ payload: ColdShardPayload, bytes: number }>} */
   let shardCache = createLruShardCache(cacheConfig);
+  let cacheEpoch = 0;
+  let catalogSeq = 0;
+  let manifestSeq = 0;
+  let depsSeq = 0;
 
   /** @type {{ key: string, value: VaultManifest } | null} */
   let manifestSlot = null;
@@ -141,40 +145,48 @@ export function createVaultClient(options = {}) {
     }
     const url = resolveDataRoute(relPath, customGetRoute);
     const dedupeKey = `${init.cache ?? "default"}|${url}`;
-    let pending = inflightJson.get(dedupeKey);
-    if (!pending) {
-      pending = (async () => {
-        try {
-          const response = await fetchImpl(url, init);
-          if (!response.ok) {
-            return {
-              ok: false,
-              status: response.status,
-              error: `HTTP ${response.status} loading ${url}`,
-            };
-          }
-          if (typeof response.text === "function") {
-            const rawText = await response.text();
-            const bytes = estimateUtf8Bytes(rawText);
-            const data = JSON.parse(rawText);
-            return { ok: true, data, bytes };
-          }
-          const data = await response.json();
-          const bytes = estimateUtf8Bytes(JSON.stringify(data));
-          return { ok: true, data, bytes };
-        } catch (error) {
+    const existing = inflightJson.get(dedupeKey);
+    if (existing) {
+      return existing;
+    }
+
+    /** @type {Promise<{ ok: true, data: unknown, bytes: number } | { ok: false, status: number, error: string }> | null} */
+    let created = null;
+    /** @returns {Promise<{ ok: true, data: unknown, bytes: number } | { ok: false, status: number, error: string }>} */
+    const run = async () => {
+      try {
+        const response = await fetchImpl(url, init);
+        if (!response.ok) {
           return {
             ok: false,
-            status: 0,
-            error: error instanceof Error ? error.message : String(error),
+            status: response.status,
+            error: `HTTP ${response.status} loading ${url}`,
           };
-        } finally {
+        }
+        if (typeof response.text === "function") {
+          const rawText = await response.text();
+          const bytes = estimateUtf8Bytes(rawText);
+          const data = JSON.parse(rawText);
+          return { ok: true, data, bytes };
+        }
+        const data = await response.json();
+        const bytes = estimateUtf8Bytes(JSON.stringify(data));
+        return { ok: true, data, bytes };
+      } catch (error) {
+        return {
+          ok: false,
+          status: 0,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      } finally {
+        if (created && inflightJson.get(dedupeKey) === created) {
           inflightJson.delete(dedupeKey);
         }
-      })();
-      inflightJson.set(dedupeKey, pending);
-    }
-    return pending;
+      }
+    };
+    created = run();
+    inflightJson.set(dedupeKey, created);
+    return created;
   }
 
   /**
@@ -248,12 +260,15 @@ export function createVaultClient(options = {}) {
     if (manifestSlot?.key === snapshotKey) {
       return manifestSlot.value;
     }
+    const seq = ++manifestSeq;
     const res = await getJsonPayload(`${base}/${snapshotId}/manifest.json`, { cache: "no-store" });
     if (!res.ok) {
       throw new Error(res.error);
     }
     const manifest = validateVaultManifest(res.data);
-    manifestSlot = { key: snapshotKey, value: manifest };
+    if (seq === manifestSeq) {
+      manifestSlot = { key: snapshotKey, value: manifest };
+    }
     return manifest;
   }
 
@@ -269,6 +284,7 @@ export function createVaultClient(options = {}) {
       return catalogSlot;
     }
 
+    const seq = ++catalogSeq;
     const res = await getJsonPayload(`${base}/${snapshotId}/index/catalog.json`, { cache: "default" });
     if (!res.ok) {
       throw new Error(res.error);
@@ -283,18 +299,27 @@ export function createVaultClient(options = {}) {
       byShortUuid.set(shortEntryUuid(entry), entry);
     }
 
-    if (catalogSlot && catalogSlot.key !== snapshotKey) {
-      shardCache.clear();
-      depsSlot = null;
-    }
-
-    catalogSlot = {
+    const nextSlot = {
       key: snapshotKey,
       entries,
       byUuid,
       byShortUuid,
       facets: null,
     };
+
+    if (seq !== catalogSeq) {
+      return nextSlot;
+    }
+
+    if (catalogSlot && catalogSlot.key !== snapshotKey) {
+      cacheEpoch += 1;
+      depsSeq += 1;
+      shardCache.clear();
+      inflightShards.clear();
+      depsSlot = null;
+    }
+
+    catalogSlot = nextSlot;
     return catalogSlot;
   }
 
@@ -318,6 +343,7 @@ export function createVaultClient(options = {}) {
     if (depsSlot?.key === snapshotKey) {
       return clonePlainData(depsSlot.value);
     }
+    const seq = ++depsSeq;
     const res = await getJsonPayload(`${base}/${snapshotId}/index/deps.json`, { cache: "default" });
     if (!res.ok) {
       throw new Error(res.error);
@@ -326,7 +352,9 @@ export function createVaultClient(options = {}) {
       throw new Error(`Invalid deps index for snapshot "${snapshotId}"`);
     }
     const deps = /** @type {Record<string, string[]>} */ (res.data);
-    depsSlot = { key: snapshotKey, value: deps };
+    if (seq === depsSeq) {
+      depsSlot = { key: snapshotKey, value: deps };
+    }
     return clonePlainData(deps);
   }
 
@@ -366,9 +394,11 @@ export function createVaultClient(options = {}) {
    * @returns {Promise<ColdIndexEntry | null>}
    */
   async function getCatalogEntry(storePath, snapshotId, uuid) {
-    if (typeof uuid !== "string" || !uuid.trim()) return null;
+    if (typeof uuid !== "string") return null;
+    const normalizedUuid = uuid.trim();
+    if (!normalizedUuid) return null;
     const slot = await ensureCatalogSlot(storePath, snapshotId);
-    const found = slot.byUuid.get(uuid) ?? slot.byShortUuid.get(uuid) ?? null;
+    const found = slot.byUuid.get(normalizedUuid) ?? slot.byShortUuid.get(normalizedUuid) ?? null;
     return found ? cloneIndexEntry(found) : null;
   }
 
@@ -396,29 +426,40 @@ export function createVaultClient(options = {}) {
 
     let pending = inflightShards.get(shardKey);
     if (!pending) {
-      pending = (async () => {
-        const res = await getJsonPayload(`${base}/${snapshotId}/${shardPath}`, { cache: "default" });
-        if (!res.ok) {
-          throw new Error(res.error);
+      const epochAtStart = cacheEpoch;
+      /** @type {Promise<{ payload: ColdShardPayload, shardBytes: number, cached: boolean }> | null} */
+      let created = null;
+      /** @returns {Promise<{ payload: ColdShardPayload, shardBytes: number, cached: boolean }>} */
+      const run = async () => {
+        try {
+          const res = await getJsonPayload(`${base}/${snapshotId}/${shardPath}`, { cache: "default" });
+          if (!res.ok) {
+            throw new Error(res.error);
+          }
+          const payload = validateColdShardPayload(res.data);
+          const cached =
+            cacheEpoch === epochAtStart
+              ? shardCache.set(shardKey, { payload, bytes: res.bytes }, res.bytes)
+              : false;
+          return { payload, shardBytes: res.bytes, cached };
+        } finally {
+          if (created && inflightShards.get(shardKey) === created) {
+            inflightShards.delete(shardKey);
+          }
         }
-        const payload = validateColdShardPayload(res.data);
-        const cached = shardCache.set(shardKey, { payload, bytes: res.bytes }, res.bytes);
-        return { payload, shardBytes: res.bytes, cached };
-      })();
+      };
+      created = run();
+      pending = created;
       inflightShards.set(shardKey, pending);
     }
 
-    try {
-      const loaded = await pending;
-      return {
-        payload: loaded.payload,
-        fromCache: false,
-        shardBytes: loaded.shardBytes,
-        cached: loaded.cached,
-      };
-    } finally {
-      inflightShards.delete(shardKey);
-    }
+    const loaded = await pending;
+    return {
+      payload: loaded.payload,
+      fromCache: false,
+      shardBytes: loaded.shardBytes,
+      cached: loaded.cached,
+    };
   }
 
   /**
@@ -433,15 +474,16 @@ export function createVaultClient(options = {}) {
     if (typeof uuid !== "string" || !uuid.trim()) {
       throw new Error("Document UUID must be a non-empty string");
     }
+    const normalizedUuid = uuid.trim();
     const { base } = normalizeSnapshotContext(storePath, snapshotId);
     const slot = await ensureCatalogSlot(base, snapshotId);
-    const entry = slot.byUuid.get(uuid) ?? slot.byShortUuid.get(uuid) ?? null;
+    const entry = slot.byUuid.get(normalizedUuid) ?? slot.byShortUuid.get(normalizedUuid) ?? null;
     if (!entry) {
-      throw new Error(`Cold catalog entry not found for UUID "${uuid}" in snapshot "${snapshotId}"`);
+      throw new Error(`Cold catalog entry not found for UUID "${normalizedUuid}" in snapshot "${snapshotId}"`);
     }
 
     const shardRes = await loadShard(base, snapshotId, entry.shardPath);
-    const rawDoc = shardRes.payload.entries[entry.uuid] ?? shardRes.payload.entries[uuid];
+    const rawDoc = shardRes.payload.entries[entry.uuid] ?? shardRes.payload.entries[normalizedUuid];
     if (!rawDoc || typeof rawDoc !== "object" || Array.isArray(rawDoc)) {
       throw new Error(`Document "${entry.uuid}" missing from shard "${entry.shardPath}"`);
     }
@@ -465,18 +507,23 @@ export function createVaultClient(options = {}) {
    * @returns {Promise<{ model: ColdPreviewModel, read: { fromCache: boolean, shardBytes: number, cached: boolean } }>}
    */
   async function buildPreviewModel(storePath, snapshotId, uuid) {
+    const { base, snapshotKey } = normalizeSnapshotContext(storePath, snapshotId);
     const [manifest, readResult] = await Promise.all([
-      fetchManifest(storePath, snapshotId),
-      readDocument(storePath, snapshotId, uuid),
+      fetchManifest(base, snapshotId),
+      readDocument(base, snapshotId, uuid),
     ]);
 
     const packSummary = manifest.packs.find(p => p.collection === readResult.entry.collection);
-    const slot = catalogSlot;
+    const slot =
+      catalogSlot?.key === snapshotKey ? catalogSlot : await ensureCatalogSlot(base, snapshotId);
 
     const model = buildColdPreviewModel(readResult.document, readResult.entry, {
       snapshotId: readResult.snapshotId,
       packLabel: packSummary?.label ?? readResult.entry.collection,
-      lookupEntry: depUuid => slot?.byUuid.get(depUuid) ?? slot?.byShortUuid.get(depUuid) ?? null,
+      lookupEntry: depUuid => {
+        const key = depUuid.trim();
+        return slot.byUuid.get(key) ?? slot.byShortUuid.get(key) ?? null;
+      },
     });
 
     return {
@@ -494,6 +541,7 @@ export function createVaultClient(options = {}) {
    * @param {Partial<LruCacheOptions>} nextOptions
    */
   function reconfigureCache(nextOptions) {
+    cacheEpoch += 1;
     cacheConfig = {
       maxEntries: nextOptions.maxEntries ?? cacheConfig.maxEntries,
       maxBytes: nextOptions.maxBytes ?? cacheConfig.maxBytes,
@@ -512,11 +560,16 @@ export function createVaultClient(options = {}) {
   }
 
   function clearShardCache() {
+    cacheEpoch += 1;
     shardCache.clear();
     inflightShards.clear();
   }
 
   function clearAllCaches() {
+    cacheEpoch += 1;
+    catalogSeq += 1;
+    manifestSeq += 1;
+    depsSeq += 1;
     manifestSlot = null;
     catalogSlot = null;
     depsSlot = null;

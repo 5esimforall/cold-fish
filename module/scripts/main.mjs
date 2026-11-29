@@ -127,6 +127,19 @@ function canBrowse() {
 }
 
 /**
+ * Throw a localized permission error when player Cold Vault browsing is disabled.
+ * @param {{ notifyWarn?: boolean }} [options]
+ */
+function assertCanBrowse(options = {}) {
+  if (canBrowse()) return;
+  const msg = localizeKey("COLDFISH.Browser.Error.PlayerDisabled");
+  if (options.notifyWarn) {
+    globalThis.ui?.notifications?.warn?.(msg);
+  }
+  throw new Error(msg);
+}
+
+/**
  * Determine whether the current user can create thawed documents of `docType` in the world.
  * @param {string} docType
  * @returns {boolean}
@@ -300,7 +313,8 @@ export function pruneCache() {
  * Fetch available snapshot registry metadata from the configured vault store path.
  * @returns {Promise<VaultRegistryFetchResult>}
  */
-export function listSnapshots() {
+export async function listSnapshots() {
+  assertCanBrowse();
   return vaultClient.fetchRegistry(getNormalizedStorePath());
 }
 
@@ -328,6 +342,7 @@ export async function activateSnapshot(snapshotId) {
  * @returns {Promise<VaultManifest>}
  */
 export async function getManifest(snapshotId = null) {
+  assertCanBrowse();
   const ctx = await requireSnapshotContext({ snapshotId });
   return vaultClient.fetchManifest(ctx.storePath, ctx.snapshotId);
 }
@@ -338,6 +353,7 @@ export async function getManifest(snapshotId = null) {
  * @returns {Promise<ColdCatalogSearchResult>}
  */
 export async function searchCatalog(filter = {}, options = {}) {
+  assertCanBrowse();
   const ctx = await requireSnapshotContext(options);
   const needsThawedSet = filter?.thawedState === "thawed" || filter?.thawedState === "cold";
   const thawedUuids = needsThawedSet ? coldThawer.collectThawedSourceUuids() : null;
@@ -349,6 +365,7 @@ export async function searchCatalog(filter = {}, options = {}) {
  * @returns {Promise<ColdCatalogFacets>}
  */
 export async function getCatalogFacets(options = {}) {
+  assertCanBrowse();
   const ctx = await requireSnapshotContext(options);
   return vaultClient.getCatalogFacets(ctx.storePath, ctx.snapshotId);
 }
@@ -359,6 +376,7 @@ export async function getCatalogFacets(options = {}) {
  * @returns {Promise<ColdIndexEntry | null>}
  */
 export async function getCatalogEntry(uuid, options = {}) {
+  assertCanBrowse();
   const ctx = await requireSnapshotContext(options);
   return vaultClient.getCatalogEntry(ctx.storePath, ctx.snapshotId, uuid);
 }
@@ -369,6 +387,7 @@ export async function getCatalogEntry(uuid, options = {}) {
  * @returns {Promise<ColdDocumentReadResult>}
  */
 export async function readDocument(uuid, options = {}) {
+  assertCanBrowse();
   const ctx = await requireSnapshotContext(options);
   return vaultClient.readDocument(ctx.storePath, ctx.snapshotId, uuid);
 }
@@ -379,6 +398,7 @@ export async function readDocument(uuid, options = {}) {
  * @returns {Promise<{ model: ColdPreviewModel, read: { fromCache: boolean, shardBytes: number, cached: boolean } }>}
  */
 export async function buildPreviewModel(uuid, options = {}) {
+  assertCanBrowse();
   const ctx = await requireSnapshotContext(options);
   return vaultClient.buildPreviewModel(ctx.storePath, ctx.snapshotId, uuid);
 }
@@ -389,7 +409,8 @@ export async function buildPreviewModel(uuid, options = {}) {
  * @param {ThawOptions} [options]
  * @returns {Promise<ThawPlan>}
  */
-export function planThaw(uuid, options = {}) {
+export async function planThaw(uuid, options = {}) {
+  assertCanBrowse();
   return coldThawer.planThaw(uuid, options);
 }
 
@@ -399,7 +420,8 @@ export function planThaw(uuid, options = {}) {
  * @param {ThawOptions} [options]
  * @returns {Promise<ThawResult>}
  */
-export function thawEntry(uuid, options = {}) {
+export async function thawEntry(uuid, options = {}) {
+  assertCanBrowse();
   return coldThawer.thawEntry(uuid, options);
 }
 
@@ -410,6 +432,7 @@ export function thawEntry(uuid, options = {}) {
  * @returns {Promise<unknown>}
  */
 export async function openPreview(uuid, options = {}) {
+  assertCanBrowse({ notifyWarn: true });
   if (!previewAppInstance) {
     const ColdPreviewApp = createColdPreviewAppClass({
       loadPreview: (targetUuid, loadOpts) => buildPreviewModel(targetUuid, loadOpts),
@@ -424,6 +447,7 @@ export async function openPreview(uuid, options = {}) {
       onThaw: (targetUuid, thawOpts) => thawEntry(targetUuid, thawOpts),
       findExistingWorldDocument: (sourceUuid, docType) =>
         coldThawer.findExistingWorldDocument(sourceUuid, docType),
+      canThawDocumentType,
     });
     previewAppInstance = new ColdPreviewApp();
   }
@@ -440,11 +464,7 @@ export async function openPreview(uuid, options = {}) {
  * @returns {Promise<unknown>}
  */
 export async function openBrowser(options = {}) {
-  if (!canBrowse()) {
-    const msg = localizeKey("COLDFISH.Browser.Error.PlayerDisabled");
-    globalThis.ui?.notifications?.warn?.(msg);
-    throw new Error(msg);
-  }
+  assertCanBrowse({ notifyWarn: true });
   if (!browserAppInstance) {
     const ColdVaultBrowserApp = createColdVaultBrowserAppClass({
       resolveActiveSnapshot,
@@ -491,7 +511,11 @@ class ColdFishMenuLauncher extends BaseApplicationV2 {
    * @returns {Promise<unknown>}
    */
   async render() {
-    await openBrowser();
+    try {
+      await openBrowser();
+    } catch {
+      // Error notification already emitted by openBrowser when browsing is disabled
+    }
     return this;
   }
 }
@@ -540,7 +564,7 @@ function attachCompendiumOpenButton(html) {
   icon.className = "fa-solid fa-snowflake";
   btn.append(icon, ` ${localizeKey("COLDFISH.Browser.OpenButton")}`);
   btn.addEventListener("click", () => {
-    void openBrowser();
+    void openBrowser().catch(() => {});
   });
   actionsContainer.append(btn);
 }
@@ -605,6 +629,11 @@ Hooks.once("init", () => {
     type: Boolean,
     default: true,
     onChange: () => {
+      if (!canBrowse()) {
+        void Promise.resolve(browserAppInstance?.close?.()).catch(() => {});
+        void Promise.resolve(previewAppInstance?.close?.()).catch(() => {});
+        vaultClient.clearAllCaches();
+      }
       globalThis.ui?.compendium?.render?.(false);
     },
   });

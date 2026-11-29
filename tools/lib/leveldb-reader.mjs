@@ -13,18 +13,27 @@ const LOG_BLOCK_SIZE = 32768;
  * @returns {[number, number]}
  */
 export function readVarint(buf, offset) {
+  if (offset < 0 || !Number.isInteger(offset)) {
+    throw new Error(`Invalid varint offset ${offset}`);
+  }
   let result = 0;
   let multiplier = 1;
   let pos = offset;
   while (pos < buf.length) {
+    if (!Number.isSafeInteger(multiplier)) {
+      throw new Error(`Varint overflow at offset ${offset}`);
+    }
     const byte = buf[pos];
     pos += 1;
     result += (byte & 0x7f) * multiplier;
+    if (!Number.isSafeInteger(result)) {
+      throw new Error(`Varint overflow at offset ${offset}`);
+    }
     if (byte < 0x80) {
       return [result, pos];
     }
     multiplier *= 128;
-    if (!Number.isSafeInteger(result)) {
+    if (!Number.isSafeInteger(multiplier)) {
       throw new Error(`Varint overflow at offset ${offset}`);
     }
   }
@@ -155,15 +164,20 @@ export function readLogRecords(data) {
     i += len;
 
     if (type === 1) {
+      chunks = [];
       records.push(frag);
     } else if (type === 2) {
       chunks = [frag];
     } else if (type === 3) {
-      chunks.push(frag);
+      if (chunks.length > 0) {
+        chunks.push(frag);
+      }
     } else if (type === 4) {
-      chunks.push(frag);
-      records.push(Buffer.concat(chunks));
-      chunks = [];
+      if (chunks.length > 0) {
+        chunks.push(frag);
+        records.push(Buffer.concat(chunks));
+        chunks = [];
+      }
     } else {
       throw new Error(`Unknown LevelDB log record type: ${type}`);
     }
@@ -178,8 +192,8 @@ export function readLogRecords(data) {
  * @returns {{ liveFiles: Set<number>, logNumber: number | null, prevLogNumber: number | null }}
  */
 export function parseManifestFile(data) {
-  /** @type {Set<number>} */
-  const liveFiles = new Set();
+  /** @type {Map<number, Set<number>>} */
+  const filesByLevel = new Map();
   /** @type {number | null} */
   let logNumber = null;
   /** @type {number | null} */
@@ -192,6 +206,9 @@ export function parseManifestFile(data) {
       i = afterTag;
       if (tag === 1) {
         const [len, afterLen] = readVarint(rec, i);
+        if (afterLen + len > rec.length) {
+          throw new Error("Truncated LevelDB MANIFEST comparator entry");
+        }
         i = afterLen + len;
       } else if (tag === 2 || tag === 3 || tag === 4 || tag === 9) {
         const [val, afterVal] = readVarint(rec, i);
@@ -201,23 +218,45 @@ export function parseManifestFile(data) {
       } else if (tag === 5) {
         const [, afterLevel] = readVarint(rec, i);
         const [len, afterLen] = readVarint(rec, afterLevel);
+        if (afterLen + len > rec.length) {
+          throw new Error("Truncated LevelDB MANIFEST compact pointer entry");
+        }
         i = afterLen + len;
       } else if (tag === 6) {
-        const [, afterLevel] = readVarint(rec, i);
+        const [level, afterLevel] = readVarint(rec, i);
         const [fileNo, afterFile] = readVarint(rec, afterLevel);
         i = afterFile;
-        liveFiles.delete(fileNo);
+        filesByLevel.get(level)?.delete(fileNo);
       } else if (tag === 7) {
-        const [, afterLevel] = readVarint(rec, i);
+        const [level, afterLevel] = readVarint(rec, i);
         const [fileNo, afterFile] = readVarint(rec, afterLevel);
         const [, afterSize] = readVarint(rec, afterFile);
         const [smallLen, afterSmall] = readVarint(rec, afterSize);
+        if (afterSmall + smallLen > rec.length) {
+          throw new Error("Truncated LevelDB MANIFEST new-file smallest key");
+        }
         const [largeLen, afterLarge] = readVarint(rec, afterSmall + smallLen);
+        if (afterLarge + largeLen > rec.length) {
+          throw new Error("Truncated LevelDB MANIFEST new-file largest key");
+        }
         i = afterLarge + largeLen;
-        liveFiles.add(fileNo);
+        let levelSet = filesByLevel.get(level);
+        if (!levelSet) {
+          levelSet = new Set();
+          filesByLevel.set(level, levelSet);
+        }
+        levelSet.add(fileNo);
       } else {
         throw new Error(`Unknown LevelDB MANIFEST tag ${tag}`);
       }
+    }
+  }
+
+  /** @type {Set<number>} */
+  const liveFiles = new Set();
+  for (const levelSet of filesByLevel.values()) {
+    for (const fileNo of levelSet) {
+      liveFiles.add(fileNo);
     }
   }
 
@@ -238,18 +277,29 @@ function decodeBlockEntries(blk) {
   if (end < 0) {
     throw new Error("Invalid SSTable restart count");
   }
+  const payload = blk.subarray(0, end);
   /** @type {Array<{ key: Buffer, value: Buffer }>} */
   const entries = [];
   let lastKey = Buffer.alloc(0);
   let i = 0;
 
   while (i < end) {
-    const [shared, p1] = readVarint(blk, i);
-    const [nonShared, p2] = readVarint(blk, p1);
-    const [valLen, p3] = readVarint(blk, p2);
-    const keyPart = blk.subarray(p3, p3 + nonShared);
+    const [shared, p1] = readVarint(payload, i);
+    const [nonShared, p2] = readVarint(payload, p1);
+    const [valLen, p3] = readVarint(payload, p2);
+    if (shared > lastKey.length) {
+      throw new Error(
+        `Invalid SSTable entry at offset ${i}: shared prefix ${shared} exceeds previous key length ${lastKey.length}`,
+      );
+    }
+    if (p3 + nonShared + valLen > end) {
+      throw new Error(
+        `Truncated SSTable entry at offset ${i}: requires ${nonShared + valLen} bytes, only ${end - p3} available`,
+      );
+    }
+    const keyPart = payload.subarray(p3, p3 + nonShared);
     const valPos = p3 + nonShared;
-    const value = blk.subarray(valPos, valPos + valLen);
+    const value = payload.subarray(valPos, valPos + valLen);
     i = valPos + valLen;
     const key = Buffer.concat([lastKey.subarray(0, shared), keyPart]);
     entries.push({ key, value });
@@ -267,7 +317,7 @@ function decodeBlockEntries(blk) {
  * @returns {Buffer}
  */
 function readSstableBlock(fileBuf, offset, size) {
-  if (offset + size + 1 > fileBuf.length) {
+  if (offset < 0 || size < 0 || offset + size + 1 > fileBuf.length) {
     throw new Error(`SSTable block out of bounds at offset=${offset}, size=${size}`);
   }
   const raw = fileBuf.subarray(offset, offset + size);
@@ -335,15 +385,28 @@ export function readLogBuffer(data) {
     const count = rec.readUInt32LE(8);
     let i = 12;
     for (let n = 0; n < count; n += 1) {
+      if (i >= rec.length) {
+        throw new Error(`Truncated LevelDB WriteBatch record at entry ${n}/${count}`);
+      }
       const type = rec[i];
       i += 1;
       const [keyLen, afterKeyLen] = readVarint(rec, i);
+      if (afterKeyLen + keyLen > rec.length) {
+        throw new Error(
+          `Truncated LevelDB WriteBatch key at entry ${n}/${count}: needs ${keyLen} bytes, only ${rec.length - afterKeyLen} available`,
+        );
+      }
       const userKey = rec.subarray(afterKeyLen, afterKeyLen + keyLen);
       i = afterKeyLen + keyLen;
       /** @type {Buffer | null} */
       let value = null;
       if (type === 1) {
         const [valLen, afterValLen] = readVarint(rec, i);
+        if (afterValLen + valLen > rec.length) {
+          throw new Error(
+            `Truncated LevelDB WriteBatch value at entry ${n}/${count}: needs ${valLen} bytes, only ${rec.length - afterValLen} available`,
+          );
+        }
         value = rec.subarray(afterValLen, afterValLen + valLen);
         i = afterValLen + valLen;
       }
@@ -435,15 +498,46 @@ export async function readLevelDb(dirPath) {
   return live;
 }
 
+const EMBEDDED_ARRAY_FIELDS = new Set([
+  "items",
+  "effects",
+  "pages",
+  "results",
+  "tokens",
+  "notes",
+  "lights",
+  "walls",
+  "sounds",
+  "tiles",
+  "drawings",
+  "templates",
+  "regions",
+]);
+
 /**
- * Attach child subdocuments onto `parentObj[fieldName]`, respecting Foundry's stored ID order
- * while also handling inline arrays cleanly.
+ * Attach child subdocuments onto `parentObj[fieldName]`, handling singleton `EmbeddedDocumentField`
+ * string references (such as `Scene.tokens[].delta`) as well as `EmbeddedCollectionField` arrays.
  * @param {Record<string, unknown>} parentObj
  * @param {string} fieldName
  * @param {Map<string, Record<string, unknown>>} childrenById
  */
 function mergeEmbeddedField(parentObj, fieldName, childrenById) {
   const existing = parentObj[fieldName];
+  if (typeof existing === "string") {
+    parentObj[fieldName] = childrenById.get(existing) ?? null;
+    return;
+  }
+  if (existing && typeof existing === "object" && !Array.isArray(existing)) {
+    const obj = /** @type {Record<string, unknown>} */ (existing);
+    if (typeof obj._id === "string" && childrenById.has(obj._id)) {
+      parentObj[fieldName] = childrenById.get(obj._id) ?? obj;
+    }
+    return;
+  }
+  if (existing === null && fieldName === "delta") {
+    return;
+  }
+
   const usedIds = new Set();
   /** @type {Record<string, unknown>[]} */
   const merged = [];
@@ -474,6 +568,35 @@ function mergeEmbeddedField(parentObj, fieldName, childrenById) {
   }
 
   parentObj[fieldName] = merged;
+}
+
+/**
+ * Normalize dangling unexpanded string references on embedded fields whose subdocuments were
+ * deleted from LevelDB (leaving raw IDs or singleton string IDs behind).
+ * @param {Record<string, unknown>} docObj
+ */
+function normalizeDanglingEmbeddedRefs(docObj) {
+  for (const field of EMBEDDED_ARRAY_FIELDS) {
+    const val = docObj[field];
+    if (!Array.isArray(val)) continue;
+    const hasRawString = val.some(el => typeof el === "string");
+    const list = hasRawString ? val.filter(el => typeof el !== "string") : val;
+    if (hasRawString) {
+      docObj[field] = list;
+    }
+    for (const el of list) {
+      if (!el || typeof el !== "object" || Array.isArray(el)) continue;
+      const childObj = /** @type {Record<string, unknown>} */ (el);
+      if (field === "tokens") {
+        if (typeof childObj.delta === "string") {
+          childObj.delta = null;
+        } else if (childObj.delta && typeof childObj.delta === "object" && !Array.isArray(childObj.delta)) {
+          normalizeDanglingEmbeddedRefs(/** @type {Record<string, unknown>} */ (childObj.delta));
+        }
+      }
+      normalizeDanglingEmbeddedRefs(childObj);
+    }
+  }
 }
 
 /**
@@ -575,6 +698,10 @@ export async function readCompendiumDocuments(packDir) {
     for (const [fieldName, byId] of byField.entries()) {
       mergeEmbeddedField(parentObj, fieldName, byId);
     }
+  }
+
+  for (const primary of primaries.values()) {
+    normalizeDanglingEmbeddedRefs(primary.data);
   }
 
   const documents = [...primaries.values()].sort((a, b) => a.id.localeCompare(b.id));

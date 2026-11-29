@@ -1,5 +1,7 @@
 // @ts-check
 
+import { parseCompendiumUuid } from "./closure.mjs";
+
 /**
  * @typedef {import('../../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry
  * @typedef {import('../../../types/vault.d.ts').ColdPreviewActorAbility} ColdPreviewActorAbility
@@ -100,6 +102,390 @@ function finiteNumber(value) {
   return null;
 }
 
+const DANGEROUS_HTML_TAGS = new Set([
+  "script",
+  "style",
+  "iframe",
+  "object",
+  "embed",
+  "form",
+  "svg",
+  "math",
+  "template",
+  "meta",
+  "base",
+  "link",
+  "applet",
+  "frame",
+  "frameset",
+]);
+
+const DANGEROUS_CONTAINER_TAGS = new Set([
+  "script",
+  "style",
+  "iframe",
+  "object",
+  "form",
+  "svg",
+  "math",
+  "template",
+  "applet",
+  "frameset",
+]);
+
+const BLOCKED_HTML_ATTRS = new Set([
+  "srcdoc",
+  "formaction",
+  "background",
+  "dynsrc",
+  "lowsrc",
+]);
+
+const URL_HTML_ATTRS = new Set([
+  "href",
+  "src",
+  "xlink:href",
+  "action",
+  "poster",
+  "cite",
+]);
+
+const SAFE_RASTER_DATA_URI_RE =
+  /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i;
+
+const SLASH_ATTR_RE = /^\/[a-zA-Z_:@][a-zA-Z0-9_.:-]*\s*=/;
+
+const NAMED_HTML_ENTITIES = new Map([
+  ["colon", ":"],
+  ["tab", "\t"],
+  ["newline", "\n"],
+  ["amp", "&"],
+  ["quot", '"'],
+  ["apos", "'"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["nbsp", " "],
+  ["semi", ";"],
+]);
+
+/**
+ * Decode numeric (`&#106;`, `&#x6a;`) and common named HTML entities for URL protocol inspection.
+ * @param {string} raw
+ * @returns {string}
+ */
+function decodeHtmlEntitiesForUrl(raw) {
+  return raw
+    .replace(/&#x0*([0-9a-fA-F]+);?/gi, (_m, hex) => {
+      const cp = Number.parseInt(hex, 16);
+      if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff) return "";
+      return String.fromCodePoint(cp);
+    })
+    .replace(/&#0*([0-9]+);?/g, (_m, dec) => {
+      const cp = Number.parseInt(dec, 10);
+      if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff) return "";
+      return String.fromCodePoint(cp);
+    })
+    .replace(/&([a-z]+);/gi, (match, name) => {
+      const mapped = NAMED_HTML_ENTITIES.get(name.toLowerCase());
+      return mapped !== undefined ? mapped : match;
+    });
+}
+
+/**
+ * Check whether `raw` is a safe base64-encoded raster image `data:` URI (excludes SVG/HTML).
+ * @param {unknown} raw
+ * @returns {boolean}
+ */
+export function isSafeRasterDataUri(raw) {
+  if (typeof raw !== "string") return false;
+  const decoded = decodeHtmlEntitiesForUrl(raw);
+  const compact = decoded.replace(/[\u0000-\u0020\u007f]+/g, "");
+  return SAFE_RASTER_DATA_URI_RE.test(compact);
+}
+
+/**
+ * Inspect a URL attribute value after decoding HTML entities and stripping control/whitespace chars.
+ * @param {unknown} raw
+ * @returns {boolean}
+ */
+export function isSafeHtmlAttributeUrl(raw) {
+  if (typeof raw !== "string") return false;
+  const decoded = decodeHtmlEntitiesForUrl(raw);
+  const compact = decoded.replace(/[\u0000-\u0020\u007f]+/g, "").toLowerCase();
+  if (!compact) return true;
+  if (compact.startsWith("javascript:") || compact.startsWith("vbscript:")) {
+    return false;
+  }
+  if (compact.startsWith("data:")) {
+    return SAFE_RASTER_DATA_URI_RE.test(compact);
+  }
+  return true;
+}
+
+/**
+ * @param {string} ch
+ * @returns {boolean}
+ */
+function isTagSpace(ch) {
+  return ch.charCodeAt(0) <= 0x20;
+}
+
+/**
+ * @param {string} ch
+ * @returns {boolean}
+ */
+function isTagAlpha(ch) {
+  const code = ch.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+/**
+ * @param {string} ch
+ * @returns {boolean}
+ */
+function isTagNameChar(ch) {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    ch === "-" ||
+    ch === ":"
+  );
+}
+
+/**
+ * Locate the end index (exclusive) of a matching closing `</tagLower>` tag, or `-1` if unclosed.
+ * @param {string} input
+ * @param {string} tagLower
+ * @param {number} fromIndex
+ * @returns {number}
+ */
+function findClosingTagEnd(input, tagLower, fromIndex) {
+  const len = input.length;
+  let pos = fromIndex;
+  while (pos < len) {
+    const lt = input.indexOf("<", pos);
+    if (lt < 0 || lt + 1 >= len) return -1;
+    if (input[lt + 1] !== "/") {
+      pos = lt + 1;
+      continue;
+    }
+    let nameStart = lt + 2;
+    while (nameStart < len && isTagSpace(input[nameStart])) {
+      nameStart += 1;
+    }
+    let nameEnd = nameStart;
+    while (nameEnd < len && isTagNameChar(input[nameEnd])) {
+      nameEnd += 1;
+    }
+    if (
+      nameEnd > nameStart &&
+      input.slice(nameStart, nameEnd).toLowerCase() === tagLower &&
+      (nameEnd >= len || isTagSpace(input[nameEnd]) || input[nameEnd] === "/" || input[nameEnd] === ">")
+    ) {
+      const gt = input.indexOf(">", nameEnd);
+      return gt >= 0 ? gt + 1 : len;
+    }
+    pos = lt + 1;
+  }
+  return -1;
+}
+
+/**
+ * Run a single pass stripping comments, dangerous tags, `on*`/unsafe attributes, and unsafe URLs.
+ * @param {string} input
+ * @returns {string}
+ */
+function sanitizeHtmlSinglePass(input) {
+  const len = input.length;
+  const parts = [];
+  let i = 0;
+
+  while (i < len) {
+    const lt = input.indexOf("<", i);
+    if (lt < 0) {
+      parts.push(input.slice(i));
+      break;
+    }
+    if (lt > i) {
+      parts.push(input.slice(i, lt));
+    }
+
+    if (input.startsWith("<!--", lt)) {
+      const closeComment = input.indexOf("-->", lt + 4);
+      i = closeComment >= 0 ? closeComment + 3 : len;
+      continue;
+    }
+
+    if (lt + 1 >= len) {
+      parts.push("<");
+      break;
+    }
+
+    const nextCh = input[lt + 1];
+    if (nextCh === "!" || nextCh === "?") {
+      const gt = input.indexOf(">", lt + 2);
+      i = gt >= 0 ? gt + 1 : len;
+      continue;
+    }
+
+    if (nextCh === "/") {
+      let nameStart = lt + 2;
+      while (nameStart < len && isTagSpace(input[nameStart])) {
+        nameStart += 1;
+      }
+      if (nameStart < len && isTagAlpha(input[nameStart])) {
+        let nameEnd = nameStart + 1;
+        while (nameEnd < len && isTagNameChar(input[nameEnd])) {
+          nameEnd += 1;
+        }
+        const tagLower = input.slice(nameStart, nameEnd).toLowerCase();
+        const gt = input.indexOf(">", nameEnd);
+        i = gt >= 0 ? gt + 1 : len;
+        if (!DANGEROUS_HTML_TAGS.has(tagLower) && gt >= 0) {
+          parts.push(`</${tagLower}>`);
+        }
+        continue;
+      }
+      const gt = input.indexOf(">", lt + 2);
+      i = gt >= 0 ? gt + 1 : len;
+      continue;
+    }
+
+    if (!isTagAlpha(nextCh)) {
+      parts.push("<");
+      i = lt + 1;
+      continue;
+    }
+
+    let tagEnd = lt + 2;
+    while (tagEnd < len && isTagNameChar(input[tagEnd])) {
+      tagEnd += 1;
+    }
+    if (tagEnd < len && !isTagSpace(input[tagEnd]) && input[tagEnd] !== "/" && input[tagEnd] !== ">") {
+      parts.push("<");
+      i = lt + 1;
+      continue;
+    }
+
+    const tagLower = input.slice(lt + 1, tagEnd).toLowerCase();
+    /** @type {Array<{ name: string, hasValue: boolean, value: string }>} */
+    const keptAttrs = [];
+    const seenAttrs = new Set();
+    let p = tagEnd;
+    let selfClosing = false;
+    let closed = false;
+
+    while (p < len) {
+      let sawSlash = false;
+      while (p < len && (isTagSpace(input[p]) || input[p] === "/")) {
+        if (input[p] === "/") sawSlash = true;
+        p += 1;
+      }
+      if (p >= len) break;
+      if (input[p] === ">") {
+        selfClosing = sawSlash;
+        closed = true;
+        p += 1;
+        break;
+      }
+
+      const attrStart = p;
+      while (
+        p < len &&
+        !isTagSpace(input[p]) &&
+        input[p] !== "=" &&
+        input[p] !== "/" &&
+        input[p] !== ">"
+      ) {
+        p += 1;
+      }
+      const rawAttrName = input.slice(attrStart, p);
+
+      let afterName = p;
+      while (afterName < len && isTagSpace(input[afterName])) {
+        afterName += 1;
+      }
+
+      let hasValue = false;
+      let rawAttrVal = "";
+      if (afterName < len && input[afterName] === "=") {
+        hasValue = true;
+        p = afterName + 1;
+        while (p < len && isTagSpace(input[p])) {
+          p += 1;
+        }
+        if (p < len && (input[p] === '"' || input[p] === "'")) {
+          const quote = input[p];
+          p += 1;
+          const valStart = p;
+          while (p < len && input[p] !== quote) {
+            p += 1;
+          }
+          rawAttrVal = input.slice(valStart, p);
+          if (p < len && input[p] === quote) {
+            p += 1;
+          }
+        } else {
+          const valStart = p;
+          while (p < len && !isTagSpace(input[p]) && input[p] !== ">") {
+            if (input[p] === "/") {
+              if (p + 1 < len && input[p + 1] === ">") {
+                break;
+              }
+              if (SLASH_ATTR_RE.test(input.slice(p, p + 64))) {
+                break;
+              }
+            }
+            p += 1;
+          }
+          rawAttrVal = input.slice(valStart, p);
+        }
+      } else {
+        p = afterName;
+      }
+
+      if (!rawAttrName || /["'<]/.test(rawAttrName)) continue;
+      const attrLower = rawAttrName.toLowerCase();
+      if (attrLower.startsWith("on") || BLOCKED_HTML_ATTRS.has(attrLower)) {
+        continue;
+      }
+      if (URL_HTML_ATTRS.has(attrLower) && !isSafeHtmlAttributeUrl(rawAttrVal)) {
+        continue;
+      }
+      if (seenAttrs.has(attrLower)) {
+        continue;
+      }
+      seenAttrs.add(attrLower);
+      keptAttrs.push({ name: rawAttrName, hasValue, value: rawAttrVal });
+    }
+
+    if (!closed) {
+      i = len;
+      continue;
+    }
+
+    if (DANGEROUS_HTML_TAGS.has(tagLower)) {
+      if (DANGEROUS_CONTAINER_TAGS.has(tagLower)) {
+        const closeEnd = findClosingTagEnd(input, tagLower, p);
+        i = closeEnd >= 0 ? closeEnd : p;
+      } else {
+        i = p;
+      }
+      continue;
+    }
+
+    const attrsStr = keptAttrs
+      .map(a => (a.hasValue ? ` ${a.name}="${a.value.replace(/"/g, "&quot;")}"` : ` ${a.name}`))
+      .join("");
+    parts.push(`<${tagLower}${attrsStr}${selfClosing ? " /" : ""}>`);
+    i = p;
+  }
+
+  return parts.join("");
+}
+
 /**
  * Normalize a static media path and block unsafe URL schemes.
  * @param {unknown} src
@@ -122,31 +508,18 @@ export function sanitizeMediaPath(src) {
 
 /**
  * Defensive pure-JS HTML sanitizer used outside Foundry or before rich enrichment.
- * Strips dangerous executable containers, inline `on*` handlers, and unsafe URI attributes.
+ * Strips dangerous executable containers, comments, inline `on*` handlers, and unsafe URI attributes.
  * @param {unknown} html
  * @returns {string}
  */
 export function sanitizeHtmlFallback(html) {
   if (typeof html !== "string" || !html) return "";
   let out = html;
-  out = out.replace(/<\s*(script|style|iframe|object|embed|form)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "");
-  out = out.replace(/<\s*(script|style|iframe|object|embed|form)\b[^>]*\/?>/gi, "");
-  out = out.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
-  out = out.replace(
-    /\s+(href|src|xlink:href|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
-    (_match, attr, qDouble, qSingle, bare) => {
-      const rawUrl = String(qDouble ?? qSingle ?? bare ?? "");
-      const compact = rawUrl.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
-      if (
-        compact.startsWith("javascript:") ||
-        compact.startsWith("vbscript:") ||
-        compact.startsWith("data:text/html")
-      ) {
-        return ` ${attr}="#"`;
-      }
-      return ` ${attr}="${rawUrl.replace(/"/g, "&quot;")}"`;
-    },
-  );
+  for (let pass = 0; pass < 32; pass += 1) {
+    const next = sanitizeHtmlSinglePass(out);
+    if (next === out) break;
+    out = next;
+  }
   return out.trim();
 }
 
@@ -578,7 +951,11 @@ function buildRollTableSection(docData) {
       const col = nonEmptyString(res.documentCollection);
       const docId = nonEmptyString(res.documentId);
       if (col && docId) {
-        documentUuid = col.includes(".") ? `Compendium.${col}.${docId}` : `${col}.${docId}`;
+        if (col.startsWith("Compendium.")) {
+          documentUuid = `${col}.${docId}`;
+        } else {
+          documentUuid = col.includes(".") ? `Compendium.${col}.${docId}` : `${col}.${docId}`;
+        }
       }
     }
 
@@ -715,7 +1092,7 @@ export function buildColdPreviewModel(docData, indexEntry, options) {
     return {
       uuid: depUuid,
       name: resolved?.name ?? depUuid.split(".").pop() ?? depUuid,
-      documentType: resolved?.documentType ?? depUuid.split(".")[3] ?? "Document",
+      documentType: resolved?.documentType ?? parseCompendiumUuid(depUuid)?.docType ?? "Document",
     };
   });
 

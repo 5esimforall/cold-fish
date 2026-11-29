@@ -14,7 +14,8 @@ import { readLevelDb } from "./leveldb-reader.mjs";
  */
 
 const COMPENDIUM_RE = /Compendium\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*/g;
-const RELATIVE_IMPORT_RE = /(?:import\s+(?:[^'"]*?\s+from\s+)?|import\s*\(\s*)["'](\.\.?\/[^"']+\.(?:m?js))["']/g;
+const RELATIVE_IMPORT_RE =
+  /(?:import\s+(?:[^'"]*?\bfrom\s+)?|export\s+(?:\*(?:\s+as\s+[a-zA-Z0-9_$]+)?|\{[^}'"]*\})\s*from\s+|import\s*\(\s*)["'](\.\.?\/[^"']+\.(?:m?js))["']/g;
 
 const CORE_OR_AUTOMATION_IDS = new Set([
   "chris-premades",
@@ -182,12 +183,15 @@ export async function classifyModuleScripts(moduleDir, scriptPaths, customDocume
   /** @type {Array<{ filePath: string, depth: number }>} */
   const queue = scriptPaths.map(rel => ({ filePath: resolve(moduleDir, rel), depth: 0 }));
   const moduleRoot = resolve(moduleDir);
+  // Derive platform path separator via join() since types/node-builtins.d.ts omits path.sep.
+  const pathSep = join("a", "b").slice(1, 2);
+  const modulePrefix = moduleRoot.endsWith(pathSep) ? moduleRoot : moduleRoot + pathSep;
 
   while (queue.length > 0) {
     const item = queue.shift();
     if (!item) break;
     const { filePath, depth } = item;
-    if (visited.has(filePath) || !filePath.startsWith(moduleRoot)) continue;
+    if (visited.has(filePath) || (filePath !== moduleRoot && !filePath.startsWith(modulePrefix))) continue;
     visited.add(filePath);
 
     let text;
@@ -419,29 +423,66 @@ export async function auditFoundryData({ dataRoot, worldId }) {
         ? doc.key
         : null;
 
+      /**
+       * @param {string} targetMod
+       * @param {string} fieldPath
+       * @param {string} targetUuid
+       */
+      const recordTargetRef = (targetMod, fieldPath, targetUuid) => {
+        if (!targetMod) return;
+        if (selfModuleId && targetMod === selfModuleId) {
+          if (!isProvenanceFieldPath(fieldPath)) {
+            intraDocIds.add(`${packName ?? ""}:${meta.primaryId}`);
+            intraLiveCount += 1;
+          }
+          return;
+        }
+        if (recordInbound) {
+          pushInbound(targetMod, {
+            sourceModuleOrWorld,
+            sourceDocKey: key,
+            fieldPath,
+            targetUuid,
+            ...(settingKey ? { settingKey } : {}),
+          });
+        }
+      };
+
       for (const { fieldPath, text } of walkCompendiumStrings(doc)) {
         for (const match of text.matchAll(COMPENDIUM_RE)) {
           const parsed = parseCompendiumUuid(match[0]);
           const targetMod = parsed?.moduleId ?? match[0].split(".")[1];
-          if (!targetMod) continue;
+          recordTargetRef(targetMod, fieldPath, match[0]);
+        }
+      }
 
-          if (selfModuleId && targetMod === selfModuleId) {
-            if (!isProvenanceFieldPath(fieldPath)) {
-              intraDocIds.add(`${packName ?? ""}:${meta.primaryId}`);
-              intraLiveCount += 1;
-            }
-            continue;
-          }
+      /**
+       * Inspect a RollTable result object for legacy V12 `documentCollection` + `documentId` links.
+       * @param {unknown} res
+       * @param {string} fieldPath
+       */
+      const inspectLegacyTableResult = (res, fieldPath) => {
+        if (!res || typeof res !== "object" || Array.isArray(res)) return;
+        const resultObj = /** @type {Record<string, any>} */ (res);
+        if (typeof resultObj.documentUuid === "string" && resultObj.documentUuid.includes("Compendium.")) {
+          return;
+        }
+        const col = typeof resultObj.documentCollection === "string" ? resultObj.documentCollection.trim() : "";
+        const docId = typeof resultObj.documentId === "string" ? resultObj.documentId.trim() : "";
+        if (!col || !docId || !col.includes(".") || col.startsWith("Compendium.")) {
+          return;
+        }
+        const targetUuid = `Compendium.${col}.${docId}`;
+        const parsed = parseCompendiumUuid(targetUuid);
+        const targetMod = parsed?.moduleId ?? col.split(".")[0];
+        recordTargetRef(targetMod, fieldPath, targetUuid);
+      };
 
-          if (recordInbound) {
-            pushInbound(targetMod, {
-              sourceModuleOrWorld,
-              sourceDocKey: key,
-              fieldPath,
-              targetUuid: match[0],
-              ...(settingKey ? { settingKey } : {}),
-            });
-          }
+      if (key.startsWith("!tables.results!")) {
+        inspectLegacyTableResult(doc, "documentCollection");
+      } else if (Array.isArray(doc.results)) {
+        for (const res of doc.results) {
+          inspectLegacyTableResult(res, "results[].documentCollection");
         }
       }
     }

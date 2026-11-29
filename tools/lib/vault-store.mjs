@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { extractLiveCompendiumRefs } from "../../module/scripts/domain/closure.mjs";
+import { extractLiveCompendiumRefs, parseCompendiumUuid } from "../../module/scripts/domain/closure.mjs";
 import {
   chooseShardBucketCount,
   isValidSnapshotId,
@@ -92,6 +92,87 @@ function pickDocumentImage(docData) {
 }
 
 /**
+ * Extract, normalize to canonical 5-segment form, deduplicate, and sort intra-module dependencies
+ * from a post-Babele-merge document.
+ * @param {{
+ *   uuid: string,
+ *   moduleId: string,
+ *   documentType: string,
+ *   docData: Record<string, any>,
+ *   collectionToDocType: ReadonlyMap<string, string>,
+ *   journalIdToCanonicalUuid: ReadonlyMap<string, string>,
+ * }} params
+ * @returns {string[]}
+ */
+function extractIntraModuleDeps({
+  uuid,
+  moduleId,
+  documentType,
+  docData,
+  collectionToDocType,
+  journalIdToCanonicalUuid,
+}) {
+  /** @type {string[]} */
+  const candidates = [];
+
+  for (const ref of extractLiveCompendiumRefs(docData)) {
+    if (ref.parts.moduleId === moduleId) {
+      candidates.push(ref.uuid);
+    }
+  }
+
+  if (documentType === "RollTable" && Array.isArray(docData.results)) {
+    for (const res of docData.results) {
+      if (!res || typeof res !== "object") continue;
+      const rawCol = typeof res.documentCollection === "string" ? res.documentCollection.trim() : "";
+      const rawDocId = typeof res.documentId === "string" ? res.documentId.trim() : "";
+      if (!rawCol || !rawDocId) continue;
+      const collection = rawCol.startsWith("Compendium.") ? rawCol.slice("Compendium.".length) : rawCol;
+      const targetDocType = collectionToDocType.get(collection);
+      if (targetDocType) {
+        candidates.push(`Compendium.${collection}.${targetDocType}.${rawDocId}`);
+      }
+    }
+  }
+
+  if (documentType === "Scene" && Array.isArray(docData.notes)) {
+    for (const note of docData.notes) {
+      if (!note || typeof note !== "object" || typeof note.entryId !== "string") continue;
+      const rawEntryId = note.entryId.trim();
+      if (!rawEntryId) continue;
+      const parsedEntry = parseCompendiumUuid(rawEntryId);
+      if (parsedEntry) {
+        if (parsedEntry.moduleId === moduleId) {
+          candidates.push(parsedEntry.raw);
+        }
+      } else {
+        const canonicalJournal = journalIdToCanonicalUuid.get(rawEntryId);
+        if (canonicalJournal) {
+          candidates.push(canonicalJournal);
+        }
+      }
+    }
+  }
+
+  /** @type {Set<string>} */
+  const normalized = new Set();
+  for (const rawUuid of candidates) {
+    const parsed = parseCompendiumUuid(rawUuid);
+    if (!parsed || parsed.moduleId !== moduleId) continue;
+    const collection = `${parsed.moduleId}.${parsed.packName}`;
+    const docType = parsed.docType ?? collectionToDocType.get(collection) ?? null;
+    const canonical = docType
+      ? `Compendium.${collection}.${docType}.${parsed.docId}`
+      : `Compendium.${collection}.${parsed.docId}`;
+    if (canonical !== uuid) {
+      normalized.add(canonical);
+    }
+  }
+
+  return [...normalized].sort();
+}
+
+/**
  * Read registry.json safely, returning an empty registry if missing.
  * @param {string} storeDir
  * @returns {Promise<VaultRegistry>}
@@ -150,8 +231,9 @@ export async function buildVaultSnapshot(options) {
 
   /** @type {import('../../types/vault.d.ts').ModuleAuditRecord[]} */
   let selectedRecords = [];
-  if (moduleIds.length > 0) {
-    for (const modId of moduleIds) {
+  const uniqueModuleIds = [...new Set(moduleIds)];
+  if (uniqueModuleIds.length > 0) {
+    for (const modId of uniqueModuleIds) {
       const rec = recordById.get(modId);
       if (!rec) {
         throw new Error(`Requested module "${modId}" not found among pack-bearing modules`);
@@ -194,6 +276,28 @@ export async function buildVaultSnapshot(options) {
     const modPacks = Array.isArray(modManifest.packs) ? modManifest.packs : [];
     sourceDigests[modRec.moduleId] = await computeModuleSourceDigest(modDir, modPacks);
 
+    /** @type {Map<string, string>} */
+    const collectionToDocType = new Map();
+    /** @type {Map<string, string>} */
+    const journalIdToCanonicalUuid = new Map();
+    /**
+     * @type {Array<{
+     *   packDef: Record<string, any>,
+     *   collection: string,
+     *   documentType: string,
+     *   packTrans: { label?: string, entries?: Record<string, any> } | null,
+     *   bucketCount: number,
+     *   sourceBytes: number,
+     *   entries: Array<{
+     *     docId: string,
+     *     uuid: string,
+     *     merged: ReturnType<typeof applyBabeleTranslation>,
+     *   }>,
+     * }>}
+     */
+    const preparedPacks = [];
+
+    // Pass 1: Read all packs of the module, apply Babele translations, and build lookup indices.
     for (const packDef of [...modPacks].sort((a, b) => String(a.name).localeCompare(String(b.name)))) {
       if (typeof packDef?.name !== "string" || typeof packDef?.path !== "string") continue;
       const collection = `${modRec.moduleId}.${packDef.name}`;
@@ -201,12 +305,12 @@ export async function buildVaultSnapshot(options) {
       const packDir = join(modDir, packDef.path);
       if (!(await exists(packDir))) continue;
 
+      collectionToDocType.set(collection, documentType);
+
       const { documents } = await readCompendiumDocuments(packDir);
       const bucketCount = chooseShardBucketCount(documents.length);
       const packTrans = translations.get(collection) ?? null;
 
-      /** @type {Map<string, Record<string, Record<string, unknown>>>} */
-      const byBucket = new Map();
       let sourceBytes = 0;
       for (const fn of await readdir(packDir)) {
         if (fn === "LOCK" || fn === "LOG" || fn === "LOG.old") continue;
@@ -214,6 +318,7 @@ export async function buildVaultSnapshot(options) {
         if (info.isFile()) sourceBytes += info.size;
       }
 
+      const entries = [];
       for (const entry of documents) {
         const docId = entry.id;
         const uuid = `Compendium.${collection}.${documentType}.${docId}`;
@@ -221,20 +326,38 @@ export async function buildVaultSnapshot(options) {
         if (merged.translated) {
           translatedEntries += 1;
         }
+        if (documentType === "JournalEntry" && !journalIdToCanonicalUuid.has(docId)) {
+          journalIdToCanonicalUuid.set(docId, uuid);
+        }
+        entries.push({ docId, uuid, merged });
+      }
 
-        const rawRefs = extractLiveCompendiumRefs(entry.data);
-        const intraDeps = [
-          ...new Set(
-            rawRefs
-              .filter(ref => ref.parts.moduleId === modRec.moduleId)
-              .map(ref =>
-                ref.parts.docType
-                  ? `Compendium.${ref.parts.moduleId}.${ref.parts.packName}.${ref.parts.docType}.${ref.parts.docId}`
-                  : `Compendium.${ref.parts.moduleId}.${ref.parts.packName}.${ref.parts.docId}`,
-              )
-              .filter(depUuid => depUuid !== uuid),
-          ),
-        ].sort();
+      preparedPacks.push({
+        packDef,
+        collection,
+        documentType,
+        packTrans,
+        bucketCount,
+        sourceBytes,
+        entries,
+      });
+    }
+
+    // Pass 2: Extract normalized intra-module dependencies from translated documents and emit shards.
+    for (const pack of preparedPacks) {
+      const { packDef, collection, documentType, packTrans, bucketCount, sourceBytes, entries } = pack;
+      /** @type {Map<string, Record<string, Record<string, unknown>>>} */
+      const byBucket = new Map();
+
+      for (const { docId, uuid, merged } of entries) {
+        const intraDeps = extractIntraModuleDeps({
+          uuid,
+          moduleId: modRec.moduleId,
+          documentType,
+          docData: merged.document,
+          collectionToDocType,
+          journalIdToCanonicalUuid,
+        });
 
         if (intraDeps.length > 0) {
           depsMap[uuid] = intraDeps;
@@ -282,7 +405,7 @@ export async function buildVaultSnapshot(options) {
         collection,
         documentType,
         label: String(packTrans?.label ?? packDef.label ?? packDef.name),
-        entryCount: documents.length,
+        entryCount: entries.length,
         shardFiles: packShardPaths,
         sourceBytes,
       });
@@ -359,7 +482,13 @@ async function scanSnapshotEntries(storeDir) {
     if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
     const manifestPath = join(storeDir, entry.name, "manifest.json");
     if (!(await exists(manifestPath))) continue;
-    const manifest = validateVaultManifest(JSON.parse(await readFile(manifestPath, "utf8")));
+    let manifest;
+    try {
+      manifest = validateVaultManifest(JSON.parse(await readFile(manifestPath, "utf8")));
+    } catch {
+      continue;
+    }
+    if (manifest.snapshotId !== entry.name) continue;
     entries.push({
       snapshotId: manifest.snapshotId,
       builtAt: manifest.builtAt,
@@ -494,8 +623,14 @@ export async function deleteVaultSnapshot(storeDir, snapshotId, { activeSnapshot
     throw new Error(`Refusing to delete active snapshot "${snapshotId}"`);
   }
   const snapDir = join(storeDir, snapshotId);
-  if (!(await exists(snapDir))) {
+  let info;
+  try {
+    info = await stat(snapDir);
+  } catch {
     throw new Error(`Snapshot "${snapshotId}" does not exist in "${storeDir}"`);
+  }
+  if (!info.isDirectory()) {
+    throw new Error(`Refusing to delete "${snapshotId}": target in "${storeDir}" is not a snapshot directory`);
   }
   await rm(snapDir, { recursive: true, force: true });
   await syncVaultRegistry(storeDir, registry.activeSnapshotId);

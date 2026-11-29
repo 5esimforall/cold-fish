@@ -1,7 +1,12 @@
 // @ts-check
 
 import { parseCompendiumUuid } from "../domain/closure.mjs";
-import { sanitizeHtmlFallback, sanitizeMediaPath } from "../domain/preview-model.mjs";
+import {
+  isSafeHtmlAttributeUrl,
+  isSafeRasterDataUri,
+  sanitizeHtmlFallback,
+  sanitizeMediaPath,
+} from "../domain/preview-model.mjs";
 import { isSupportedThawDocumentType } from "../domain/thaw-prepare.mjs";
 import { resolveDataRoute } from "./vault-loader.mjs";
 
@@ -20,6 +25,65 @@ import { resolveDataRoute } from "./vault-loader.mjs";
 
 const MAX_HISTORY_ENTRIES = 20;
 
+const RUNTIME_FORBIDDEN_SELECTOR =
+  "script, style, iframe, object, embed, form, svg, math, template, meta, base, link, applet, frame, frameset";
+const RUNTIME_BLOCKED_ATTRS = new Set([
+  "srcdoc",
+  "formaction",
+  "background",
+  "dynsrc",
+  "lowsrc",
+]);
+const RUNTIME_URL_ATTRS = new Set([
+  "href",
+  "src",
+  "xlink:href",
+  "action",
+  "poster",
+  "cite",
+]);
+
+/**
+ * Sanitize rich HTML using Foundry `cleanHTML`, `DOMParser` DOM stripping when available,
+ * and the pure-JS fallback sanitizer.
+ * @param {string} html
+ * @returns {string}
+ */
+function sanitizeRuntimeHtml(html) {
+  if (typeof html !== "string" || !html) return "";
+  let current = html;
+  const cleanHTML = (
+    /** @type {{ cleanHTML?: (s: string) => string } | undefined} */ (
+      globalThis.foundry?.utils
+    )
+  )?.cleanHTML;
+  if (typeof cleanHTML === "function") {
+    current = String(cleanHTML(current) ?? "");
+  }
+  if (typeof DOMParser === "function") {
+    const doc = new DOMParser().parseFromString(current, "text/html");
+    if (doc?.body) {
+      for (const bad of doc.body.querySelectorAll(RUNTIME_FORBIDDEN_SELECTOR)) {
+        bad.remove();
+      }
+      for (const node of doc.body.querySelectorAll("*")) {
+        for (const attr of [...node.attributes]) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith("on") || RUNTIME_BLOCKED_ATTRS.has(name)) {
+            node.removeAttribute(attr.name);
+            continue;
+          }
+          if (RUNTIME_URL_ATTRS.has(name) && !isSafeHtmlAttributeUrl(attr.value)) {
+            node.removeAttribute(attr.name);
+          }
+        }
+      }
+      return doc.body.innerHTML;
+    }
+  }
+  return sanitizeHtmlFallback(current);
+}
+
 /**
  * @param {string} tag
  * @param {string | null} [text]
@@ -34,10 +98,12 @@ function el(tag, text = null, cls = null) {
 }
 
 /**
+ * Parse a cold Compendium UUID (4/5-segment primary or 6/7-segment embedded JournalEntryPage)
+ * into its primary lookup UUID and optional page ID.
  * @param {unknown} rawUuid
  * @returns {{ primaryUuid: string, pageId: string | null } | null}
  */
-function resolveColdTargetUuid(rawUuid) {
+export function resolveColdTargetUuid(rawUuid) {
   if (typeof rawUuid !== "string" || !rawUuid.trim()) return null;
   const trimmed = rawUuid.trim();
   const parsed = parseCompendiumUuid(trimmed);
@@ -49,7 +115,12 @@ function resolveColdTargetUuid(rawUuid) {
   const pageId =
     segments.length >= 7 && segments[5] === "JournalEntryPage" && segments[6]
       ? segments[6]
-      : null;
+      : parsed.docType === null &&
+          segments.length >= 6 &&
+          segments[4] === "JournalEntryPage" &&
+          segments[5]
+        ? segments[5]
+        : null;
   return { primaryUuid, pageId };
 }
 
@@ -85,6 +156,7 @@ function formatByteSize(bytes) {
  *   getCacheStats: () => LruCacheStats,
  *   onThaw?: (uuid: string, options?: ThawOptions) => Promise<ThawResult>,
  *   findExistingWorldDocument?: (sourceUuid: string, documentType: string) => { uuid: string, id: string, document: unknown } | null,
+ *   canThawDocumentType?: (docType: string) => boolean,
  *   notify?: (level: "info" | "warn" | "error", msg: string) => void,
  *   getUser?: () => { isGM?: boolean } | null | undefined,
  *   getRoute?: (relPath: string) => string,
@@ -99,6 +171,7 @@ export function createColdPreviewAppClass(deps) {
     getCacheStats,
     onThaw = null,
     findExistingWorldDocument = null,
+    canThawDocumentType = () => true,
     notify = (level, msg) => globalThis.ui?.notifications?.[level]?.(msg),
     getUser = () => globalThis.game?.user,
     getRoute,
@@ -131,7 +204,7 @@ export function createColdPreviewAppClass(deps) {
    * @returns {Promise<string>}
    */
   async function enrichRichHtml(rawHtml) {
-    const preSanitized = sanitizeHtmlFallback(rawHtml);
+    const preSanitized = sanitizeRuntimeHtml(rawHtml);
     if (!preSanitized) return "";
     const v13Enrich = globalThis.foundry?.applications?.ux?.TextEditor?.implementation?.enrichHTML;
     const legacyEnrich = globalThis.TextEditor?.enrichHTML;
@@ -144,7 +217,7 @@ export function createColdPreviewAppClass(deps) {
         secrets: Boolean(getUser()?.isGM),
         rolls: false,
       });
-      return sanitizeHtmlFallback(enriched);
+      return sanitizeRuntimeHtml(enriched);
     } catch {
       return preSanitized;
     }
@@ -281,7 +354,12 @@ export function createColdPreviewAppClass(deps) {
       container.innerHTML = await enrichRichHtml(rawHtml);
 
       for (const imgNode of container.querySelectorAll("img")) {
-        const resolved = mediaUrl(imgNode.getAttribute("src"));
+        const rawSrc = imgNode.getAttribute("src");
+        if (isSafeRasterDataUri(rawSrc)) {
+          imgNode.setAttribute("loading", "lazy");
+          continue;
+        }
+        const resolved = mediaUrl(rawSrc);
         if (resolved) {
           imgNode.setAttribute("src", resolved);
           imgNode.setAttribute("loading", "lazy");
@@ -517,37 +595,44 @@ export function createColdPreviewAppClass(deps) {
 
       const tabs = el("div", null, "cf-page-tabs");
       const bodyHost = el("section", null, "cf-panel cf-journal-page");
+      let pageRenderSeq = 0;
 
       const renderActivePage = async () => {
-        bodyHost.replaceChildren();
-        bodyHost.append(el("h3", activePage.name, "cf-panel-title"));
-        if (activePage.type === "text") {
-          bodyHost.append(
-            await this._renderRichBlock(
-              activePage.textHtml,
-              t("COLDFISH.Preview.EmptyDescription"),
-              model.snapshotId,
-            ),
+        const seq = ++pageRenderSeq;
+        const page = activePage;
+        const titleEl = el("h3", page.name, "cf-panel-title");
+        if (page.type === "text") {
+          const richBlock = await this._renderRichBlock(
+            page.textHtml,
+            t("COLDFISH.Preview.EmptyDescription"),
+            model.snapshotId,
           );
-        } else if (activePage.type === "image") {
-          const imgSrc = mediaUrl(activePage.imageSrc);
+          if (seq !== pageRenderSeq) return;
+          bodyHost.replaceChildren(titleEl, richBlock);
+          return;
+        }
+        if (seq !== pageRenderSeq) return;
+        const children = [titleEl];
+        if (page.type === "image") {
+          const imgSrc = mediaUrl(page.imageSrc);
           if (imgSrc) {
             const imgNode = document.createElement("img");
             imgNode.src = imgSrc;
-            imgNode.alt = activePage.caption ?? activePage.name;
+            imgNode.alt = page.caption ?? page.name;
             imgNode.className = "cf-journal-image";
-            bodyHost.append(imgNode);
+            children.push(imgNode);
           }
-          if (activePage.caption) {
-            bodyHost.append(el("p", activePage.caption, "cf-muted"));
+          if (page.caption) {
+            children.push(el("p", page.caption, "cf-muted"));
           }
         } else {
-          const msg = `${t("COLDFISH.Preview.Journal.UnsupportedPage")} (${activePage.type})`;
-          bodyHost.append(el("p", msg, "cf-muted"));
-          if (activePage.src) {
-            bodyHost.append(el("p", activePage.src, "cf-mono-path"));
+          const msg = `${t("COLDFISH.Preview.Journal.UnsupportedPage")} (${page.type})`;
+          children.push(el("p", msg, "cf-muted"));
+          if (page.src) {
+            children.push(el("p", page.src, "cf-mono-path"));
           }
         }
+        bodyHost.replaceChildren(...children);
       };
 
       for (const page of journal.pages) {
@@ -855,25 +940,29 @@ export function createColdPreviewAppClass(deps) {
 
       if (onThaw) {
         const supported = isSupportedThawDocumentType(model.documentType);
+        const permitted = supported && canThawDocumentType(model.documentType);
         const thawBtn = document.createElement("button");
         thawBtn.type = "button";
         thawBtn.className = "cf-btn cf-btn-primary";
         thawBtn.setAttribute("data-action", "thaw");
-        thawBtn.disabled = this._thawing || !supported;
+        thawBtn.disabled = this._thawing || !permitted;
         thawBtn.textContent = this._thawing
           ? t("COLDFISH.Thaw.Button.Thawing")
           : t("COLDFISH.Thaw.Button.Thaw");
         if (!supported) {
           thawBtn.title = tf("COLDFISH.Thaw.UnsupportedReason", { type: model.documentType });
+        } else if (!permitted) {
+          thawBtn.title = t("COLDFISH.Thaw.Error.PermissionDenied");
         }
         thawBtn.addEventListener("click", async () => {
-          if (this._thawing || !supported) return;
+          if (this._thawing || !permitted) return;
+          const targetUuid = model.uuid;
           this._thawing = true;
           this._error = null;
           this._notice = null;
           await this.render(true);
           try {
-            const res = await onThaw(model.uuid, {
+            const res = await onThaw(targetUuid, {
               snapshotId: model.snapshotId,
               openSheet: true,
             });
@@ -881,11 +970,15 @@ export function createColdPreviewAppClass(deps) {
               created: res.createdCount,
               reused: res.reusedCount,
             });
-            this._notice = { level: "info", text: msg };
+            if (this._model?.uuid === targetUuid) {
+              this._notice = { level: "info", text: msg };
+            }
             notify("info", msg);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            this._error = msg;
+            if (this._model?.uuid === targetUuid) {
+              this._error = msg;
+            }
             notify("error", msg);
           } finally {
             this._thawing = false;
@@ -1051,6 +1144,7 @@ export function createColdPreviewAppClass(deps) {
      */
     _onClose(options) {
       super._onClose?.(options);
+      this._requestSeq += 1;
       this._model = null;
       this._meta = null;
       this._activePageId = null;

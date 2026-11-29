@@ -10,9 +10,52 @@ import { isProvenanceFieldPath } from "./admission.mjs";
 
 const COMPENDIUM_UUID_GLOBAL_RE = /Compendium\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+/g;
 
+const KNOWN_PRIMARY_DOCUMENT_TYPES = new Set([
+  "Actor",
+  "Adventure",
+  "Cards",
+  "ChatMessage",
+  "Combat",
+  "FogExploration",
+  "Folder",
+  "Item",
+  "JournalEntry",
+  "Macro",
+  "Playlist",
+  "RollTable",
+  "Scene",
+  "Setting",
+  "User",
+]);
+
+const KNOWN_EMBEDDED_DOCUMENT_TYPES = new Set([
+  "ActiveEffect",
+  "Activity",
+  "ActorDelta",
+  "AmbientLight",
+  "AmbientSound",
+  "Card",
+  "Combatant",
+  "CombatantGroup",
+  "Drawing",
+  "Item",
+  "JournalEntryCategory",
+  "JournalEntryPage",
+  "MeasuredTemplate",
+  "Note",
+  "PlaylistSound",
+  "Region",
+  "RegionBehavior",
+  "TableResult",
+  "Tile",
+  "Token",
+  "Wall",
+]);
+
 /**
  * Parse a Foundry Compendium UUID string into structured segments.
- * Supports both V10+ (`Compendium.<mod>.<pack>.<Type>.<id>...`) and legacy 4-segment UUIDs.
+ * Supports V10+ (`Compendium.<mod>.<pack>.<Type>.<id>...`), legacy 4-segment primary UUIDs,
+ * and legacy 6-segment embedded UUIDs without primary docType (`Compendium.<mod>.<pack>.<id>.<EmbeddedType>.<subId>...`).
  * @param {string} uuid
  * @returns {CompendiumUuidParts | null}
  */
@@ -28,6 +71,20 @@ export function parseCompendiumUuid(uuid) {
 
   const [, moduleId, packName] = segments;
   if (segments.length === 4) {
+    return {
+      raw: trimmed,
+      moduleId,
+      packName,
+      docType: null,
+      docId: segments[3],
+    };
+  }
+
+  if (
+    segments.length >= 6 &&
+    !KNOWN_PRIMARY_DOCUMENT_TYPES.has(segments[3]) &&
+    KNOWN_EMBEDDED_DOCUMENT_TYPES.has(segments[4])
+  ) {
     return {
       raw: trimmed,
       moduleId,
@@ -114,9 +171,12 @@ export function extractLiveCompendiumRefs(documentData) {
  * @param {string} rootUuid
  * @param {string} targetModuleId
  * @param {(uuid: string) => readonly string[] | null | undefined} lookupDeps
+ * @param {{ normalizeUuid?: (uuid: string) => string }} [options]
  * @returns {ClosureResolution}
  */
-export function resolveIntraModuleClosure(rootUuid, targetModuleId, lookupDeps) {
+export function resolveIntraModuleClosure(rootUuid, targetModuleId, lookupDeps, options = {}) {
+  const normalizeUuid = typeof options?.normalizeUuid === "function" ? options.normalizeUuid : null;
+
   /** @type {string[]} */
   const orderedUuids = [];
   /** @type {string[]} */
@@ -131,53 +191,63 @@ export function resolveIntraModuleClosure(rootUuid, targetModuleId, lookupDeps) 
   const missingSet = new Set();
   const externalSet = new Set();
   /** @type {string[]} */
-  const stack = [];
+  const keyStack = [];
+  /** @type {string[]} */
+  const uuidStack = [];
 
   /**
    * @param {string} rawUuid
    */
   function dfs(rawUuid) {
-    const parsed = parseCompendiumUuid(rawUuid);
+    const candidate = typeof rawUuid === "string" && normalizeUuid
+      ? (normalizeUuid(rawUuid) ?? rawUuid)
+      : rawUuid;
+    const parsed = parseCompendiumUuid(candidate);
     if (!parsed) return;
 
     const canonical = primaryDocumentUuid(parsed);
+    const visitKey = `${parsed.moduleId}.${parsed.packName}.${parsed.docId}`;
     if (parsed.moduleId !== targetModuleId) {
-      if (!externalSet.has(rawUuid)) {
-        externalSet.add(rawUuid);
-        externalUuids.push(rawUuid);
+      if (!externalSet.has(candidate)) {
+        externalSet.add(candidate);
+        externalUuids.push(candidate);
       }
       return;
     }
 
-    if (visiting.has(canonical)) {
-      const cycleStart = stack.indexOf(canonical);
-      cycles.push([...(cycleStart >= 0 ? stack.slice(cycleStart) : stack), canonical]);
+    if (visiting.has(visitKey)) {
+      const cycleStart = keyStack.indexOf(visitKey);
+      const cyclePrefix = cycleStart >= 0 ? uuidStack.slice(cycleStart) : uuidStack;
+      const closingUuid = cycleStart >= 0 ? uuidStack[cycleStart] : canonical;
+      cycles.push([...cyclePrefix, closingUuid]);
       return;
     }
-    if (visited.has(canonical)) {
+    if (visited.has(visitKey)) {
       return;
     }
 
     const deps = lookupDeps(canonical);
     if (deps == null) {
-      visited.add(canonical);
-      if (!missingSet.has(canonical)) {
-        missingSet.add(canonical);
+      visited.add(visitKey);
+      if (!missingSet.has(visitKey)) {
+        missingSet.add(visitKey);
         missing.push(canonical);
       }
       return;
     }
 
-    visiting.add(canonical);
-    stack.push(canonical);
+    visiting.add(visitKey);
+    keyStack.push(visitKey);
+    uuidStack.push(canonical);
 
     for (const depUuid of deps) {
       dfs(depUuid);
     }
 
-    stack.pop();
-    visiting.delete(canonical);
-    visited.add(canonical);
+    keyStack.pop();
+    uuidStack.pop();
+    visiting.delete(visitKey);
+    visited.add(visitKey);
     orderedUuids.push(canonical);
   }
 
@@ -206,6 +276,17 @@ export function rewriteDocumentUuids(documentData, uuidMap) {
   const lookup = uuidMap instanceof Map
     ? new Map(uuidMap)
     : new Map(Object.entries(uuidMap ?? {}));
+  /** @type {Map<string, string>} */
+  const shortLookup = new Map();
+  for (const [key, val] of lookup.entries()) {
+    const parsedKey = parseCompendiumUuid(key);
+    if (parsedKey && parsedKey.docType && key === primaryDocumentUuid(parsedKey)) {
+      const shortKey = `Compendium.${parsedKey.moduleId}.${parsedKey.packName}.${parsedKey.docId}`;
+      if (!lookup.has(shortKey) && !shortLookup.has(shortKey)) {
+        shortLookup.set(shortKey, val);
+      }
+    }
+  }
 
   /**
    * @param {string} matched
@@ -221,9 +302,14 @@ export function rewriteDocumentUuids(documentData, uuidMap) {
       return matched;
     }
     const primary = primaryDocumentUuid(parsed);
-    const mappedPrimary = lookup.get(primary);
-    if (mappedPrimary !== undefined && matched.startsWith(`${primary}.`)) {
-      return `${mappedPrimary}${matched.slice(primary.length)}`;
+    const mappedPrimary = lookup.get(primary) ?? shortLookup.get(primary);
+    if (mappedPrimary !== undefined) {
+      if (matched === primary) {
+        return mappedPrimary;
+      }
+      if (matched.startsWith(`${primary}.`)) {
+        return `${mappedPrimary}${matched.slice(primary.length)}`;
+      }
     }
     return matched;
   }

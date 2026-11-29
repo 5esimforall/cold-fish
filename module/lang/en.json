@@ -60,6 +60,7 @@
   "COLDFISH.Browser.Cache.Metric.HitRate": "Cache Hit Rate",
   "COLDFISH.Browser.Cache.Metric.Evictions": "LRU Evictions",
   "COLDFISH.Browser.Cache.Metric.Expired": "TTL Expired",
+  "COLDFISH.Browser.Cache.ExpiredValue": "{count} ({minutes}m TTL)",
   "COLDFISH.Browser.Cache.Metric.Oversize": "Oversize Bypassed",
   "COLDFISH.Browser.Snapshots.Title": "Cold Snapshots",
   "COLDFISH.Browser.Snapshots.Refresh": "Refresh",

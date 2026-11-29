@@ -175,3 +175,179 @@ test("rewriteDocumentUuids rewrites live links and embedded pages while keeping 
     "Compendium.erevan.erevan-subclass-features.Item.f1",
   );
 });
+
+test("resolveIntraModuleClosure canonicalizes mixed 4-segment and 5-segment UUIDs and catches 4-segment self-loops", () => {
+  const canonicalByShort = new Map([
+    ["Compendium.erevan.items.s1", "Compendium.erevan.items.Item.s1"],
+    ["Compendium.erevan.items.f1", "Compendium.erevan.items.Item.f1"],
+    ["Compendium.erevan.items.cls1", "Compendium.erevan.items.Item.cls1"],
+    ["Compendium.erevan.journals.j1", "Compendium.erevan.journals.JournalEntry.j1"],
+  ]);
+  const normalizeUuid = raw => canonicalByShort.get(raw) ?? raw;
+
+  const graph = new Map([
+    [
+      "Compendium.erevan.items.Item.cls1",
+      [
+        "Compendium.erevan.items.f1",
+        "Compendium.erevan.items.Item.s1",
+      ],
+    ],
+    [
+      "Compendium.erevan.items.Item.f1",
+      [
+        "Compendium.erevan.items.s1",
+      ],
+    ],
+    ["Compendium.erevan.items.Item.s1", []],
+    [
+      "Compendium.erevan.journals.JournalEntry.j1",
+      [
+        "Compendium.erevan.journals.j1",
+        "Compendium.erevan.journals.JournalEntry.j1.JournalEntryPage.p2",
+      ],
+    ],
+  ]);
+
+  // Mixed 4-segment and 5-segment DAG produces canonical 5-segment orderedUuids with zero duplicates or fake cycles
+  const dagRes = resolveIntraModuleClosure(
+    "Compendium.erevan.items.cls1",
+    "erevan",
+    uuid => graph.get(uuid),
+    { normalizeUuid },
+  );
+  assert.deepEqual(dagRes.orderedUuids, [
+    "Compendium.erevan.items.Item.s1",
+    "Compendium.erevan.items.Item.f1",
+    "Compendium.erevan.items.Item.cls1",
+  ]);
+  assert.deepEqual(dagRes.cycles, []);
+  assert.deepEqual(dagRes.missing, []);
+
+  // 4-segment + embedded 7-segment self-references resolve to canonical self-loops without missing errors
+  const selfRes = resolveIntraModuleClosure(
+    "Compendium.erevan.journals.j1",
+    "erevan",
+    uuid => graph.get(uuid),
+    { normalizeUuid },
+  );
+  assert.deepEqual(selfRes.orderedUuids, ["Compendium.erevan.journals.JournalEntry.j1"]);
+  assert.deepEqual(selfRes.missing, []);
+  assert.deepEqual(selfRes.cycles, [
+    ["Compendium.erevan.journals.JournalEntry.j1", "Compendium.erevan.journals.JournalEntry.j1"],
+    ["Compendium.erevan.journals.JournalEntry.j1", "Compendium.erevan.journals.JournalEntry.j1"],
+  ]);
+
+  // Even without normalizeUuid, visitKey prevents duplicate nodes, fake missing entries, or missed 4-seg self-loops
+  const rawGraph = new Map([
+    [
+      "Compendium.erevan.items.Item.a",
+      [
+        "Compendium.erevan.items.b",
+        "Compendium.erevan.items.Item.b",
+        "Compendium.erevan.items.a",
+        "Compendium.erevan.items.miss1",
+        "Compendium.erevan.items.Item.miss1",
+      ],
+    ],
+    ["Compendium.erevan.items.b", []],
+    ["Compendium.erevan.items.Item.b", []],
+  ]);
+  const rawRes = resolveIntraModuleClosure(
+    "Compendium.erevan.items.Item.a",
+    "erevan",
+    uuid => rawGraph.get(uuid),
+  );
+  assert.deepEqual(rawRes.orderedUuids, [
+    "Compendium.erevan.items.b",
+    "Compendium.erevan.items.Item.a",
+  ]);
+  assert.equal(rawRes.missing.length, 1);
+  assert.deepEqual(rawRes.cycles, [
+    ["Compendium.erevan.items.Item.a", "Compendium.erevan.items.Item.a"],
+  ]);
+});
+
+test("parseCompendiumUuid, resolveIntraModuleClosure, and rewriteDocumentUuids handle 6-segment legacy embedded UUIDs while keeping 5-segment ActiveEffect intact", () => {
+  assert.deepEqual(
+    parseCompendiumUuid("Compendium.atheron.journals.C2Clfet0ApCc8kVe.JournalEntryPage.yAUVPscgGjjmYne3"),
+    {
+      raw: "Compendium.atheron.journals.C2Clfet0ApCc8kVe.JournalEntryPage.yAUVPscgGjjmYne3",
+      moduleId: "atheron",
+      packName: "journals",
+      docType: null,
+      docId: "C2Clfet0ApCc8kVe",
+    },
+  );
+
+  assert.deepEqual(
+    parseCompendiumUuid("Compendium.milandos-guide-to-magical-marvels.actors.OJFlizokxFfeoeXD.Item.ZSAZlsJfZUHyFPSR"),
+    {
+      raw: "Compendium.milandos-guide-to-magical-marvels.actors.OJFlizokxFfeoeXD.Item.ZSAZlsJfZUHyFPSR",
+      moduleId: "milandos-guide-to-magical-marvels",
+      packName: "actors",
+      docType: null,
+      docId: "OJFlizokxFfeoeXD",
+    },
+  );
+
+  assert.deepEqual(
+    parseCompendiumUuid("Compendium.ec-zamanora-maf.dnd5e-aes-55e.ActiveEffect.pT2JrhDAEAhInzdi"),
+    {
+      raw: "Compendium.ec-zamanora-maf.dnd5e-aes-55e.ActiveEffect.pT2JrhDAEAhInzdi",
+      moduleId: "ec-zamanora-maf",
+      packName: "dnd5e-aes-55e",
+      docType: "ActiveEffect",
+      docId: "pT2JrhDAEAhInzdi",
+    },
+  );
+
+  const byShort = new Map([
+    ["Compendium.atheron.journals.C2Clfet0ApCc8kVe", "Compendium.atheron.journals.JournalEntry.C2Clfet0ApCc8kVe"],
+  ]);
+  const normalizeUuid = raw => {
+    const parsed = parseCompendiumUuid(raw);
+    if (!parsed || parsed.docType) return raw;
+    return byShort.get(`Compendium.${parsed.moduleId}.${parsed.packName}.${parsed.docId}`) ?? raw;
+  };
+  const graph = new Map([
+    [
+      "Compendium.atheron.journals.JournalEntry.rootJrn",
+      ["Compendium.atheron.journals.C2Clfet0ApCc8kVe.JournalEntryPage.yAUVPscgGjjmYne3"],
+    ],
+    ["Compendium.atheron.journals.JournalEntry.C2Clfet0ApCc8kVe", []],
+  ]);
+
+  const closure = resolveIntraModuleClosure(
+    "Compendium.atheron.journals.JournalEntry.rootJrn",
+    "atheron",
+    uuid => graph.get(uuid),
+    { normalizeUuid },
+  );
+  assert.deepEqual(closure.orderedUuids, [
+    "Compendium.atheron.journals.JournalEntry.C2Clfet0ApCc8kVe",
+    "Compendium.atheron.journals.JournalEntry.rootJrn",
+  ]);
+  assert.deepEqual(closure.missing, []);
+
+  const rewritten = rewriteDocumentUuids(
+    {
+      pages: [
+        {
+          text: {
+            content:
+              "<p>@UUID[Compendium.atheron.journals.C2Clfet0ApCc8kVe.JournalEntryPage.yAUVPscgGjjmYne3]{Page} and @UUID[Compendium.milandos-guide-to-magical-marvels.actors.OJFlizokxFfeoeXD.Item.ZSAZlsJfZUHyFPSR]{Item}</p>",
+          },
+        },
+      ],
+    },
+    {
+      "Compendium.atheron.journals.JournalEntry.C2Clfet0ApCc8kVe": "JournalEntry.wJournal12345678",
+      "Compendium.milandos-guide-to-magical-marvels.actors.Actor.OJFlizokxFfeoeXD": "Actor.wActor1234567890",
+    },
+  );
+  assert.equal(
+    rewritten.pages[0].text.content,
+    "<p>@UUID[JournalEntry.wJournal12345678.JournalEntryPage.yAUVPscgGjjmYne3]{Page} and @UUID[Actor.wActor1234567890.Item.ZSAZlsJfZUHyFPSR]{Item}</p>",
+  );
+});

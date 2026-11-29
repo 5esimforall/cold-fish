@@ -6,8 +6,12 @@ import { join } from "node:path";
 
 import {
   decompressSnappyRaw,
+  parseManifestFile,
   readCompendiumDocuments,
   readLevelDb,
+  readLogBuffer,
+  readLogRecords,
+  readSstableBuffer,
   readVarint,
 } from "../tools/lib/leveldb-reader.mjs";
 
@@ -241,4 +245,401 @@ test("readCompendiumDocuments reassembles nested Actor items -> effects and Jour
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("readCompendiumDocuments merges Scene.tokens[].delta as singleton and normalizes dangling embedded refs", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "coldfish-delta-"));
+  try {
+    await writeFile(
+      join(dir, "000001.log"),
+      encodeWriteBatch(1, [
+        {
+          type: 1,
+          key: "!scenes!sc1",
+          value: JSON.stringify({
+            _id: "sc1",
+            name: "Crypt",
+            tokens: ["tok1", "tok2", "tokDeleted"],
+            notes: ["nDeleted"],
+            walls: ["wDeleted"],
+            lights: ["lDeleted"],
+            sounds: ["sDeleted"],
+            tiles: ["tDeleted"],
+            drawings: ["dDeleted"],
+            templates: ["tpDeleted"],
+            regions: ["rDeleted"],
+          }),
+        },
+        {
+          type: 1,
+          key: "!scenes.tokens!sc1.tok1",
+          value: JSON.stringify({ _id: "tok1", name: "Guard", delta: "del1" }),
+        },
+        {
+          type: 1,
+          key: "!scenes.tokens!sc1.tok2",
+          value: JSON.stringify({ _id: "tok2", name: "Ghost", delta: "delMissing" }),
+        },
+        {
+          type: 1,
+          key: "!scenes.tokens.delta!sc1.tok1.del1",
+          value: JSON.stringify({
+            _id: "del1",
+            name: "Wounded Guard",
+            items: ["di1", "diDeleted"],
+            effects: ["defDeleted"],
+          }),
+        },
+        {
+          type: 1,
+          key: "!scenes.tokens.delta.items!sc1.tok1.del1.di1",
+          value: JSON.stringify({ _id: "di1", name: "Shortsword", effects: ["diefDeleted"] }),
+        },
+        // Actor whose entire items collection was deleted, plus Table/Journal deleted refs
+        {
+          type: 1,
+          key: "!actors!actDeleted",
+          value: JSON.stringify({ _id: "actDeleted", name: "Empty Actor", items: ["ghostItem"], effects: ["ghostEff"] }),
+        },
+        {
+          type: 1,
+          key: "!journals!jDeleted",
+          value: JSON.stringify({ _id: "jDeleted", name: "Empty Journal", pages: ["ghostPage"] }),
+        },
+        {
+          type: 1,
+          key: "!tables!tbDeleted",
+          value: JSON.stringify({ _id: "tbDeleted", name: "Empty Table", results: ["ghostRes"] }),
+        },
+      ]),
+    );
+
+    const res = await readCompendiumDocuments(dir);
+    const byId = new Map(res.documents.map(d => [d.id, d.data]));
+    const scene = byId.get("sc1");
+    assert.ok(scene);
+    assert.equal(scene.tokens.length, 2);
+
+    const tok1 = scene.tokens[0];
+    assert.equal(tok1._id, "tok1");
+    assert.equal(Array.isArray(tok1.delta), false);
+    assert.equal(tok1.delta?._id, "del1");
+    assert.equal(tok1.delta?.items.length, 1);
+    assert.equal(tok1.delta?.items[0].name, "Shortsword");
+    assert.deepEqual(tok1.delta?.items[0].effects, []);
+    assert.deepEqual(tok1.delta?.effects, []);
+
+    const tok2 = scene.tokens[1];
+    assert.equal(tok2._id, "tok2");
+    assert.equal(tok2.delta, null);
+
+    for (const field of ["notes", "walls", "lights", "sounds", "tiles", "drawings", "templates", "regions"]) {
+      assert.deepEqual(scene[field], []);
+    }
+    assert.deepEqual(byId.get("actDeleted")?.items, []);
+    assert.deepEqual(byId.get("actDeleted")?.effects, []);
+    assert.deepEqual(byId.get("jDeleted")?.pages, []);
+    assert.deepEqual(byId.get("tbDeleted")?.results, []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("readLogRecords & readLogBuffer handle 32 KiB fragments, zero padding, and orphan fragments safely", () => {
+  const BLOCK = 32768;
+  // Build a valid WriteBatch larger than one 32 KiB block so it splits across FIRST -> MIDDLE -> LAST
+  const bigVal = "X".repeat(40_000);
+  const batchHeader = Buffer.alloc(12);
+  batchHeader.writeBigUInt64LE(10n, 0);
+  batchHeader.writeUInt32LE(1, 8);
+  const kBuf = Buffer.from("!items!big", "utf8");
+  const vBuf = Buffer.from(bigVal, "utf8");
+  const bigBatch = Buffer.concat([
+    batchHeader,
+    Buffer.from([1]),
+    encodeVarint(kBuf.length),
+    kBuf,
+    encodeVarint(vBuf.length),
+    vBuf,
+  ]);
+
+  function makeFrag(type, payload) {
+    const h = Buffer.alloc(7);
+    h.writeUInt32LE(0, 0);
+    h.writeUInt16LE(payload.length, 4);
+    h.writeUInt8(type, 6);
+    return Buffer.concat([h, payload]);
+  }
+
+  // Block 0: orphan MIDDLE + orphan LAST (ignored), incomplete FIRST, FULL reset, then FIRST of bigBatch
+  const smallBatchHeader = Buffer.alloc(12);
+  smallBatchHeader.writeBigUInt64LE(1n, 0);
+  smallBatchHeader.writeUInt32LE(1, 8);
+  const smallK = Buffer.from("!items!ok", "utf8");
+  const smallV = Buffer.from("{}", "utf8");
+  const fullPayload = Buffer.concat([
+    smallBatchHeader,
+    Buffer.from([1]),
+    encodeVarint(smallK.length),
+    smallK,
+    encodeVarint(smallV.length),
+    smallV,
+  ]);
+
+  const orphanMid = makeFrag(3, Buffer.from("bad-mid"));
+  const orphanLast = makeFrag(4, Buffer.from("bad-last"));
+  const abortedFirst = makeFrag(2, Buffer.from("stale-first"));
+  const fullRec = makeFrag(1, fullPayload);
+  const postResetOrphanLast = makeFrag(4, Buffer.from("orphan-after-full"));
+
+  const prefixBytes =
+    orphanMid.length + orphanLast.length + abortedFirst.length + fullRec.length + postResetOrphanLast.length;
+  // Leave room in block 0 for FIRST fragment of bigBatch, then 5 zero bytes (< 7) at end of block 0
+  const frag1Len = BLOCK - prefixBytes - 7 - 5;
+  const frag1 = makeFrag(2, bigBatch.subarray(0, frag1Len));
+  const trailerPad5 = Buffer.alloc(5); // < 7 bytes left in block 0
+
+  // Block 1: MIDDLE fragment of bigBatch + type=0 len=0 zero-padding to end of block 1
+  const frag2Len = 15_000;
+  const frag2 = makeFrag(3, bigBatch.subarray(frag1Len, frag1Len + frag2Len));
+  const zeroPadBlock1 = Buffer.alloc(BLOCK - frag2.length);
+
+  // Block 2: LAST fragment of bigBatch
+  const frag3 = makeFrag(4, bigBatch.subarray(frag1Len + frag2Len));
+
+  const walBuf = Buffer.concat([
+    orphanMid,
+    orphanLast,
+    abortedFirst,
+    fullRec,
+    postResetOrphanLast,
+    frag1,
+    trailerPad5,
+    frag2,
+    zeroPadBlock1,
+    frag3,
+  ]);
+
+  const rawRecords = readLogRecords(walBuf);
+  assert.equal(rawRecords.length, 2);
+
+  const ops = readLogBuffer(walBuf);
+  assert.equal(ops.length, 2);
+  assert.equal(ops[0].userKey.toString("utf8"), "!items!ok");
+  assert.equal(ops[1].userKey.toString("utf8"), "!items!big");
+  assert.equal(ops[1].value?.toString("utf8"), bigVal);
+});
+
+test("decompressSnappyRaw & SSTable compression=1 handle >60B literals and 4-byte copy offsets", () => {
+  // 70-byte literal: lenMinus1=69 => tag=(60<<2)|0 = 240, 1 extra byte [69]
+  const lit = Buffer.from("0123456789".repeat(7), "utf8"); // 70 bytes
+  // 4-byte copy of 8 bytes at offset=70: tag=((8-1)<<2)|3 = 31, u32le(70)
+  const copy4Header = Buffer.alloc(5);
+  copy4Header.writeUInt8((7 << 2) | 3, 0);
+  copy4Header.writeUInt32LE(70, 1);
+
+  const expected = Buffer.concat([lit, lit.subarray(0, 8)]);
+  const compressed = Buffer.concat([encodeVarint(expected.length), Buffer.from([240, 69]), lit, copy4Header]);
+  assert.equal(decompressSnappyRaw(compressed).toString("utf8"), expected.toString("utf8"));
+
+  // Build an SSTable with compression=1 using a >60B literal + 4B copy inside the data block
+  const tagBuf = Buffer.alloc(8);
+  tagBuf.writeBigUInt64LE((5n << 8n) | 1n, 0);
+  const ik = Buffer.concat([Buffer.from("!items!snappy", "utf8"), tagBuf]);
+  const entryVal = Buffer.from(JSON.stringify({ _id: "snappy", pad: "ABCDEFGH".repeat(12) }), "utf8");
+  const entryBuf = Buffer.concat([
+    encodeVarint(0),
+    encodeVarint(ik.length),
+    encodeVarint(entryVal.length),
+    ik,
+    entryVal,
+    Buffer.from([0, 0, 0, 0, 1, 0, 0, 0]),
+  ]);
+
+  // Compress entryBuf using Snappy literal (extraBytes=1 since length > 60)
+  const litLenMinus1 = entryBuf.length - 1;
+  const snappyDataBlock = Buffer.concat([
+    encodeVarint(entryBuf.length),
+    Buffer.from([(60 << 2) | 0, litLenMinus1]),
+    entryBuf,
+  ]);
+  const dataTrailer = Buffer.concat([snappyDataBlock, Buffer.from([1, 0, 0, 0, 0])]);
+
+  const handle = Buffer.concat([encodeVarint(0), encodeVarint(snappyDataBlock.length)]);
+  const indexEntry = Buffer.concat([
+    encodeVarint(0),
+    encodeVarint(ik.length),
+    encodeVarint(handle.length),
+    ik,
+    handle,
+    Buffer.from([0, 0, 0, 0, 1, 0, 0, 0]),
+  ]);
+  const indexOffset = dataTrailer.length;
+  const indexTrailer = Buffer.concat([indexEntry, Buffer.from([0, 0, 0, 0, 0])]);
+  const footerHandles = Buffer.concat([
+    encodeVarint(0),
+    encodeVarint(0),
+    encodeVarint(indexOffset),
+    encodeVarint(indexEntry.length),
+  ]);
+  const sstable = Buffer.concat([
+    dataTrailer,
+    indexTrailer,
+    footerHandles,
+    Buffer.alloc(40 - footerHandles.length),
+    LEVELDB_MAGIC,
+  ]);
+
+  const parsed = readSstableBuffer(sstable);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].userKey.toString("utf8"), "!items!snappy");
+  assert.equal(JSON.parse(parsed[0].value.toString("utf8"))._id, "snappy");
+});
+
+test("readVarint rejects final-byte safe-integer overflow and multiplier overflow", () => {
+  // Max safe integer (2^53 - 1) succeeds
+  const maxSafe = encodeVarint(Number.MAX_SAFE_INTEGER);
+  assert.equal(readVarint(maxSafe, 0)[0], Number.MAX_SAFE_INTEGER);
+
+  // 2^53 overflows on final byte (< 0x80)
+  const unsafeFinal = Buffer.from([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10]);
+  assert.throws(() => readVarint(unsafeFinal, 0), /Varint overflow/);
+
+  // 9-byte varint with multiplier overflow (128^8 > MAX_SAFE_INTEGER)
+  const multOverflow = Buffer.from([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01]);
+  assert.throws(() => readVarint(multOverflow, 0), /Varint overflow/);
+});
+
+test("parseManifestFile tracks live SSTables per level across trivial level moves", () => {
+  const parts = [
+    encodeVarint(2),
+    encodeVarint(5),
+    // Add file 42 to level 1 first, then delete file 42 from level 0 (trivial move)
+    encodeVarint(7),
+    encodeVarint(1),
+    encodeVarint(42),
+    encodeVarint(100),
+    encodeVarint(1),
+    Buffer.from("a"),
+    encodeVarint(1),
+    Buffer.from("z"),
+    encodeVarint(6),
+    encodeVarint(0),
+    encodeVarint(42),
+    // Add file 10 to level 0, then delete file 10 from level 0
+    encodeVarint(7),
+    encodeVarint(0),
+    encodeVarint(10),
+    encodeVarint(100),
+    encodeVarint(1),
+    Buffer.from("a"),
+    encodeVarint(1),
+    Buffer.from("z"),
+    encodeVarint(6),
+    encodeVarint(0),
+    encodeVarint(10),
+  ];
+
+  const manifest = parseManifestFile(encodeLogRecord(Buffer.concat(parts)));
+  assert.equal(manifest.liveFiles.has(42), true);
+  assert.equal(manifest.liveFiles.has(10), false);
+  assert.equal(manifest.logNumber, 5);
+});
+
+test("readSstableBuffer and readLogBuffer reject corrupt/truncated bounds cleanly", () => {
+  // Corrupt SSTable block: shared > lastKey.length
+  const badSharedData = Buffer.concat([
+    encodeVarint(5), // shared=5 when lastKey is empty
+    encodeVarint(1),
+    encodeVarint(0),
+    Buffer.from("a"),
+    Buffer.from([0, 0, 0, 0, 1, 0, 0, 0]),
+  ]);
+  const badTrailer = Buffer.concat([badSharedData, Buffer.from([0, 0, 0, 0, 0])]);
+  const ik = Buffer.concat([Buffer.from("k"), Buffer.alloc(8)]);
+  const handle = Buffer.concat([encodeVarint(0), encodeVarint(badSharedData.length)]);
+  const idxBlk = Buffer.concat([
+    encodeVarint(0),
+    encodeVarint(ik.length),
+    encodeVarint(handle.length),
+    ik,
+    handle,
+    Buffer.from([0, 0, 0, 0, 1, 0, 0, 0]),
+  ]);
+  const idxTrailer = Buffer.concat([idxBlk, Buffer.from([0, 0, 0, 0, 0])]);
+  const fHandles = Buffer.concat([
+    encodeVarint(0),
+    encodeVarint(0),
+    encodeVarint(badTrailer.length),
+    encodeVarint(idxBlk.length),
+  ]);
+  const badSst1 = Buffer.concat([
+    badTrailer,
+    idxTrailer,
+    fHandles,
+    Buffer.alloc(40 - fHandles.length),
+    LEVELDB_MAGIC,
+  ]);
+  assert.throws(() => readSstableBuffer(badSst1), /shared prefix/);
+
+  // Corrupt SSTable block: nonShared + valLen exceeds block end
+  const truncData = Buffer.concat([
+    encodeVarint(0),
+    encodeVarint(50),
+    encodeVarint(10),
+    Buffer.from("abc"),
+    Buffer.from([0, 0, 0, 0, 1, 0, 0, 0]),
+  ]);
+  const truncTrailer = Buffer.concat([truncData, Buffer.from([0, 0, 0, 0, 0])]);
+  const handle2 = Buffer.concat([encodeVarint(0), encodeVarint(truncData.length)]);
+  const idxBlk2 = Buffer.concat([
+    encodeVarint(0),
+    encodeVarint(ik.length),
+    encodeVarint(handle2.length),
+    ik,
+    handle2,
+    Buffer.from([0, 0, 0, 0, 1, 0, 0, 0]),
+  ]);
+  const idxTrailer2 = Buffer.concat([idxBlk2, Buffer.from([0, 0, 0, 0, 0])]);
+  const fHandles2 = Buffer.concat([
+    encodeVarint(0),
+    encodeVarint(0),
+    encodeVarint(truncTrailer.length),
+    encodeVarint(idxBlk2.length),
+  ]);
+  const badSst2 = Buffer.concat([
+    truncTrailer,
+    idxTrailer2,
+    fHandles2,
+    Buffer.alloc(40 - fHandles2.length),
+    LEVELDB_MAGIC,
+  ]);
+  assert.throws(() => readSstableBuffer(badSst2), /Truncated SSTable entry/);
+
+  // Truncated WriteBatch: count=2 with only 1 entry
+  const h1 = Buffer.alloc(12);
+  h1.writeBigUInt64LE(1n, 0);
+  h1.writeUInt32LE(2, 8);
+  assert.throws(
+    () => readLogBuffer(encodeLogRecord(Buffer.concat([h1, Buffer.from([0]), encodeVarint(1), Buffer.from("a")]))),
+    /Truncated LevelDB WriteBatch record/,
+  );
+
+  // Truncated WriteBatch key length
+  const h2 = Buffer.alloc(12);
+  h2.writeBigUInt64LE(1n, 0);
+  h2.writeUInt32LE(1, 8);
+  assert.throws(
+    () => readLogBuffer(encodeLogRecord(Buffer.concat([h2, Buffer.from([1]), encodeVarint(50), Buffer.from("ab")]))),
+    /Truncated LevelDB WriteBatch key/,
+  );
+
+  // Truncated WriteBatch value length
+  assert.throws(
+    () =>
+      readLogBuffer(
+        encodeLogRecord(Buffer.concat([h2, Buffer.from([1]), encodeVarint(1), Buffer.from("a"), encodeVarint(99), Buffer.from("v")])),
+      ),
+    /Truncated LevelDB WriteBatch value/,
+  );
 });

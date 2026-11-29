@@ -79,8 +79,11 @@ export interface ColdFishModuleApi {
 declare global {
   interface FoundryWorldDocumentLike {
     id: string;
+    _id?: string;
     uuid: string;
     name?: string;
+    type?: string;
+    visible?: boolean;
     flags?: Record<string, Record<string, unknown> | undefined>;
     _stats?: {
       compendiumSource?: string;
@@ -89,6 +92,29 @@ declare global {
     sheet?: {
       render(force?: boolean): unknown;
     };
+    pages?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    items?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    results?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    notes?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    effects?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    tokens?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    tiles?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    drawings?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    lights?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    walls?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    sounds?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    templates?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    regions?: FoundryWorldCollectionLike | Record<string, unknown>[];
+    testUserPermission?(
+      user: unknown,
+      permission: string | number,
+      options?: Record<string, unknown>,
+    ): boolean;
+    updateEmbeddedDocuments?(
+      embeddedName: string,
+      updates: Record<string, unknown>[],
+      context?: Record<string, unknown>,
+    ): Promise<unknown>;
     update?(data: Record<string, unknown>, context?: Record<string, unknown>): Promise<unknown>;
     delete?(context?: Record<string, unknown>): Promise<unknown>;
   }
@@ -145,6 +171,7 @@ declare global {
     utils?: {
       deepClone?<T>(value: T): T;
       getRoute?(path: string): string;
+      cleanHTML?(html: string): string;
     };
   } | undefined;
 
@@ -188,6 +215,7 @@ declare global {
     macros?: FoundryWorldCollectionLike;
     playlists?: FoundryWorldCollectionLike;
     cards?: FoundryWorldCollectionLike;
+    folders?: FoundryWorldCollectionLike;
     modules?: {
       get(id: string): { id: string; version: string; active: boolean; api?: unknown } | undefined;
     };

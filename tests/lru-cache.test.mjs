@@ -93,6 +93,14 @@ test("createLruShardCache validates constructor and set arguments", () => {
     /maxEntries/,
   );
   assert.throws(
+    () => createLruShardCache({ maxEntries: 0.5, maxBytes: 100, idleTtlMs: 100 }),
+    /maxEntries/,
+  );
+  assert.throws(
+    () => createLruShardCache({ maxEntries: 0.99, maxBytes: 100, idleTtlMs: 100 }),
+    /maxEntries/,
+  );
+  assert.throws(
     () => createLruShardCache({ maxEntries: 2, maxBytes: -1, idleTtlMs: 100 }),
     /maxBytes/,
   );

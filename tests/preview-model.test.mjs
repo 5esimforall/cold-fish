@@ -225,6 +225,85 @@ test("sanitizeHtmlFallback and sanitizeMediaPath neutralize dangerous payloads",
   assert.equal(sanitizeMediaPath(" modules/t1/art.webp "), "modules/t1/art.webp");
 });
 
+test("sanitizeHtmlFallback blocks bypass XSS vectors and preserves safe raster data URLs", () => {
+  const vectors = [
+    '<svg/onload=alert(1)>',
+    '<img/src=x/onerror=alert(1)>',
+    '<img alt="a"onerror="alert(1)" src=x>',
+    '<a href="&#106;avascript:alert(1)">link</a>',
+    '<a href="&#x6a;avascript:alert(1)">hex</a>',
+    '<a href="java&tab;script&colon;alert(1)">named</a>',
+    '<a/href="javascript:alert(1)">slash</a>',
+    '<img src="data:image/svg+xml,<svg onload=alert(1)>">',
+    '<img src="data:image/svg+xml;base64,PHN2Zz4=">',
+    '<img src="data:text/html,<script>alert(1)</script>">',
+    '<a href="vbscript:msgbox(1)">vb</a>',
+    '<base href="https://evil.example/">',
+    '<meta http-equiv="refresh" content="0;url=javascript:alert(1)">',
+    '<link rel="stylesheet" href="https://evil.example/a.css">',
+    '<template><script>alert(1)</script></template>',
+    '<math><mi>x</mi></math>',
+    '<style>body{display:none}</style>',
+    '<object data="evil.swf"></object><embed src="evil.swf"><applet></applet><frameset><frame></frameset>',
+    '<scr<script>ipt>alert(1)</scr</script>ipt>',
+    '<scr<script></script>ipt>alert(1)</scr<script></script>ipt>',
+    '<div srcdoc="<script>1</script>" formaction="javascript:1" background="x" dynsrc="x" lowsrc="x">ok</div>',
+    '<!-- <script>alert(1)</script> --><p>safe</p>',
+  ];
+
+  for (const payload of vectors) {
+    const clean = sanitizeHtmlFallback(payload);
+    assert.ok(!/javascript:/i.test(clean), `javascript leaked in: ${clean}`);
+    assert.ok(!/vbscript:/i.test(clean), `vbscript leaked in: ${clean}`);
+    assert.ok(!/data:image\/svg\+xml/i.test(clean), `svg data uri leaked in: ${clean}`);
+    assert.ok(!/data:text\/html/i.test(clean), `html data uri leaked in: ${clean}`);
+    assert.ok(!/\bon[a-z]+\s*=/i.test(clean), `event handler leaked in: ${clean}`);
+    assert.ok(!/<(script|style|iframe|object|embed|form|svg|math|template|meta|base|link|applet|frame|frameset)\b/i.test(clean), `dangerous tag leaked in: ${clean}`);
+    assert.ok(!/\b(srcdoc|formaction|background|dynsrc|lowsrc)\s*=/i.test(clean), `blocked attr leaked in: ${clean}`);
+  }
+
+  assert.equal(sanitizeHtmlFallback('<img/src=x/onerror=alert(1)>'), '<img src="x">');
+  assert.equal(sanitizeHtmlFallback('<img alt="a"onerror="alert(1)" src=x>'), '<img alt="a" src="x">');
+  assert.equal(sanitizeHtmlFallback('<a/href="javascript:alert(1)">Click</a>'), "<a>Click</a>");
+  assert.equal(sanitizeHtmlFallback("<scr<script>ipt>alert(1)</scr</script>ipt>"), "");
+  assert.equal(sanitizeHtmlFallback("<!-- comment --><p>safe</p>"), "<p>safe</p>");
+
+  const safeRaster = '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==" alt="ok">';
+  assert.equal(
+    sanitizeHtmlFallback(safeRaster),
+    '<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==" alt="ok">',
+  );
+
+  // Unquoted path containing slashes without '=attr' stays intact
+  assert.equal(
+    sanitizeHtmlFallback("<a href=https://example.com/a/b?x=1>docs</a>"),
+    '<a href="https://example.com/a/b?x=1">docs</a>',
+  );
+});
+
+test("buildColdPreviewModel avoids double Compendium prefix and handles 4-segment dep fallback type", () => {
+  const rtModel = buildColdPreviewModel(
+    {
+      _id: "rt2",
+      name: "Prefixed Collection Table",
+      results: [
+        { _id: "r1", range: [1, 1], text: "Wand", documentCollection: "Compendium.t1.items", documentId: "w1" },
+      ],
+    },
+    makeEntry({
+      uuid: "Compendium.t1.tables.RollTable.rt2",
+      documentType: "RollTable",
+      deps: ["Compendium.t1.items.shortIdOnly", "Compendium.t1.actors.Actor.ac5"],
+    }),
+    { snapshotId: "snap-1" },
+  );
+
+  assert.equal(rtModel.rollTable?.results[0]?.documentUuid, "Compendium.t1.items.w1");
+  assert.equal(rtModel.deps[0]?.documentType, "Document");
+  assert.equal(rtModel.deps[0]?.name, "shortIdOnly");
+  assert.equal(rtModel.deps[1]?.documentType, "Actor");
+});
+
 test("catalog-index searchCatalogEntries and extractCatalogFacets filter accurately and return isolated clones", () => {
   const entries = [
     makeEntry({

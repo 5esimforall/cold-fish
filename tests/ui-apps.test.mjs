@@ -1,0 +1,933 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { createColdVaultBrowserAppClass } from "../module/scripts/runtime/browser-app.mjs";
+import { createColdPreviewAppClass, resolveColdTargetUuid } from "../module/scripts/runtime/preview-app.mjs";
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/**
+ * Lightweight mock HTML parser + DOM element tree supporting nested tags, attributes,
+ * innerHTML get/set, querySelector/querySelectorAll, and event dispatch for UI unit tests.
+ */
+function createMockDomEnv() {
+  class MockElement {
+    constructor(tagName) {
+      this.tagName = String(tagName).toUpperCase();
+      this.children = [];
+      this.parentNode = null;
+      this._attrs = new Map();
+      this._classes = new Set();
+      this._listeners = new Map();
+      this._textContent = "";
+      this.style = {};
+      this.hidden = false;
+      this.disabled = false;
+      this.type = "";
+      this.value = "";
+      this.title = "";
+      this.placeholder = "";
+      this.src = "";
+      this.alt = "";
+      this.loading = "";
+      this.focused = false;
+      const self = this;
+      this.classList = {
+        add(...names) {
+          for (const n of names) self._classes.add(n);
+        },
+        remove(...names) {
+          for (const n of names) self._classes.delete(n);
+        },
+        toggle(name, force) {
+          const next = force === undefined ? !self._classes.has(name) : Boolean(force);
+          if (next) self._classes.add(name);
+          else self._classes.delete(name);
+          return next;
+        },
+        contains(name) {
+          return self._classes.has(name);
+        },
+      };
+    }
+
+    get className() {
+      return [...this._classes].join(" ");
+    }
+
+    set className(val) {
+      this._classes.clear();
+      for (const cls of String(val ?? "").split(/\s+/).filter(Boolean)) {
+        this._classes.add(cls);
+      }
+    }
+
+    get firstElementChild() {
+      return this.children[0] ?? null;
+    }
+
+    get attributes() {
+      return [...this._attrs.entries()].map(([name, value]) => ({ name, value }));
+    }
+
+    get textContent() {
+      if (this.children.length === 0) return this._textContent;
+      return this._textContent + this.children.map(c => c.textContent).join("");
+    }
+
+    set textContent(val) {
+      this.children.length = 0;
+      this._textContent = String(val ?? "");
+    }
+
+    get innerHTML() {
+      if (this.children.length === 0) return this._textContent;
+      return this._textContent + this.children.map(c => c.outerHTML).join("");
+    }
+
+    set innerHTML(html) {
+      const parsed = parseHtmlFragment(String(html ?? ""));
+      this.children.length = 0;
+      this._textContent = parsed.text;
+      for (const child of parsed.children) {
+        child.parentNode = this;
+        this.children.push(child);
+      }
+    }
+
+    get outerHTML() {
+      const tag = this.tagName.toLowerCase();
+      const attrs = [];
+      if (this._classes.size > 0 && !this._attrs.has("class")) {
+        attrs.push(`class="${[...this._classes].join(" ")}"`);
+      }
+      for (const [k, v] of this._attrs.entries()) {
+        attrs.push(`${k}="${String(v).replace(/"/g, "&quot;")}"`);
+      }
+      const attrStr = attrs.length ? ` ${attrs.join(" ")}` : "";
+      const voidTags = new Set(["img", "br", "hr", "input", "meta", "base", "link", "embed"]);
+      if (voidTags.has(tag)) {
+        return `<${tag}${attrStr}>`;
+      }
+      return `<${tag}${attrStr}>${this.innerHTML}</${tag}>`;
+    }
+
+    setAttribute(name, value) {
+      const key = String(name);
+      const val = String(value);
+      this._attrs.set(key, val);
+      if (key === "class") this.className = val;
+      if (key === "src") this.src = val;
+    }
+
+    getAttribute(name) {
+      const key = String(name);
+      if (key === "class" && !this._attrs.has("class") && this._classes.size > 0) {
+        return this.className;
+      }
+      return this._attrs.has(key) ? this._attrs.get(key) : null;
+    }
+
+    removeAttribute(name) {
+      const key = String(name);
+      this._attrs.delete(key);
+      if (key === "src") this.src = "";
+    }
+
+    append(...nodes) {
+      for (const n of nodes) {
+        if (typeof n === "string") {
+          this._textContent += n;
+        } else if (n) {
+          if (n.parentNode) n.remove();
+          n.parentNode = this;
+          this.children.push(n);
+        }
+      }
+    }
+
+    replaceChildren(...nodes) {
+      for (const old of this.children) old.parentNode = null;
+      this.children.length = 0;
+      this._textContent = "";
+      this.append(...nodes);
+    }
+
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+
+    addEventListener(type, handler) {
+      const list = this._listeners.get(type) ?? [];
+      list.push(handler);
+      this._listeners.set(type, list);
+    }
+
+    async trigger(type, eventOverrides = {}) {
+      const list = this._listeners.get(type) ?? [];
+      const evt = {
+        preventDefault() {},
+        stopPropagation() {},
+        ...eventOverrides,
+      };
+      for (const handler of list) {
+        await handler(evt);
+      }
+    }
+
+    focus() {
+      this.focused = true;
+    }
+
+    matchesSimpleSelector(sel) {
+      const s = sel.trim();
+      if (!s) return false;
+      if (s === "*") return true;
+      let rest = s;
+      const tagMatch = rest.match(/^[a-zA-Z0-9_-]+/);
+      if (tagMatch) {
+        if (this.tagName.toLowerCase() !== tagMatch[0].toLowerCase()) return false;
+        rest = rest.slice(tagMatch[0].length);
+      }
+      while (rest.length > 0) {
+        if (rest.startsWith(".")) {
+          const clsMatch = rest.match(/^\.([a-zA-Z0-9_-]+)/);
+          if (!clsMatch) return false;
+          if (!this._classes.has(clsMatch[1])) return false;
+          rest = rest.slice(clsMatch[0].length);
+        } else if (rest.startsWith("[")) {
+          const attrMatch = rest.match(/^\[([a-zA-Z0-9_:-]+)(?:=["']?([^"'\]]+)["']?)?\]/);
+          if (!attrMatch) return false;
+          const actual = this.getAttribute(attrMatch[1]);
+          if (actual === null) return false;
+          if (attrMatch[2] !== undefined && actual !== attrMatch[2]) return false;
+          rest = rest.slice(attrMatch[0].length);
+        } else {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    querySelectorAll(selector) {
+      const parts = selector.split(",").map(s => s.trim()).filter(Boolean);
+      const out = [];
+      const walk = node => {
+        for (const child of node.children) {
+          if (parts.some(p => child.matchesSimpleSelector(p))) {
+            out.push(child);
+          }
+          walk(child);
+        }
+      };
+      walk(this);
+      return out;
+    }
+
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] ?? null;
+    }
+  }
+
+  function parseHtmlFragment(html) {
+    const root = { text: "", children: [] };
+    const stack = [root];
+    const voidTags = new Set(["img", "br", "hr", "input", "meta", "base", "link", "embed"]);
+    let i = 0;
+
+    while (i < html.length) {
+      const lt = html.indexOf("<", i);
+      const top = stack[stack.length - 1];
+      if (lt < 0) {
+        const tail = html.slice(i);
+        if (top === root) root.text += tail;
+        else top._textContent += tail;
+        break;
+      }
+      if (lt > i) {
+        const text = html.slice(i, lt);
+        if (top === root) root.text += text;
+        else top._textContent += text;
+      }
+      const gt = html.indexOf(">", lt + 1);
+      if (gt < 0) break;
+      const inner = html.slice(lt + 1, gt).trim();
+      i = gt + 1;
+      if (!inner || inner.startsWith("!")) continue;
+      if (inner.startsWith("/")) {
+        const closeTag = inner.slice(1).trim().toLowerCase();
+        for (let idx = stack.length - 1; idx >= 1; idx -= 1) {
+          if (stack[idx].tagName.toLowerCase() === closeTag) {
+            stack.length = idx;
+            break;
+          }
+        }
+        continue;
+      }
+      const selfClosing = inner.endsWith("/");
+      const cleanInner = selfClosing ? inner.slice(0, -1).trim() : inner;
+      const tagMatch = cleanInner.match(/^([a-zA-Z][a-zA-Z0-9:-]*)/);
+      if (!tagMatch) continue;
+      const tagName = tagMatch[1].toLowerCase();
+      const elem = new MockElement(tagName);
+      const attrPart = cleanInner.slice(tagMatch[0].length);
+      const attrRe = /([a-zA-Z_:@][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+      for (const m of attrPart.matchAll(attrRe)) {
+        elem.setAttribute(m[1], m[2] ?? m[3] ?? m[4] ?? "");
+      }
+      if (top === root) {
+        root.children.push(elem);
+      } else {
+        top.append(elem);
+      }
+      if (!selfClosing && !voidTags.has(tagName)) {
+        stack.push(elem);
+      }
+    }
+    return root;
+  }
+
+  class FakeApplicationV2 {
+    constructor(options = {}) {
+      this.options = options;
+      this.rendered = false;
+      this.element = new MockElement("div");
+      this.renderCount = 0;
+    }
+    async render() {
+      this.rendered = true;
+      this.renderCount += 1;
+      const html = await this._renderHTML?.();
+      if (html && this.element) {
+        this._replaceHTML?.(html, this.element);
+      }
+      this._onRender?.({}, { isFirstRender: this.renderCount === 1 });
+      return this;
+    }
+    async close() {
+      this.rendered = false;
+      await this._onClose?.({});
+      return this;
+    }
+    async _renderHTML() {
+      return new MockElement("div");
+    }
+    _replaceHTML() {}
+    _onRender() {}
+    _onClose() {}
+  }
+
+  class FakeDOMParser {
+    parseFromString(html) {
+      const body = new MockElement("body");
+      body.innerHTML = html;
+      return { body };
+    }
+  }
+
+  return { MockElement, FakeApplicationV2, FakeDOMParser };
+}
+
+function makeJournalModel(uuid = "Compendium.m1.journals.JournalEntry.j1") {
+  return {
+    uuid,
+    collection: "m1.journals",
+    moduleId: "m1",
+    packLabel: "Journals",
+    documentType: "JournalEntry",
+    snapshotId: "snap-1",
+    name: "Frost Journal",
+    originalName: null,
+    subtype: null,
+    img: null,
+    heroImg: null,
+    sourceLabel: null,
+    badges: [],
+    deps: [],
+    kind: "JournalEntry",
+    journal: {
+      pageCount: 3,
+      pages: [
+        { id: "p1", name: "Page 1", type: "text", level: 1, sort: 1, textHtml: "<p>First page</p>", imageSrc: null, caption: null, src: null },
+        { id: "p2", name: "Page 2", type: "text", level: 1, sort: 2, textHtml: "<p>Second page</p>", imageSrc: null, caption: null, src: null },
+        { id: "p3", name: "Page 3", type: "text", level: 1, sort: 3, textHtml: "<p>Third page</p>", imageSrc: null, caption: null, src: null },
+      ],
+    },
+  };
+}
+
+function makeItemModel(uuid, name) {
+  return {
+    uuid,
+    collection: "m1.items",
+    moduleId: "m1",
+    packLabel: "Items",
+    documentType: "Item",
+    snapshotId: "snap-1",
+    name,
+    originalName: null,
+    subtype: "weapon",
+    img: null,
+    heroImg: null,
+    sourceLabel: null,
+    badges: [],
+    deps: [],
+    kind: "Item",
+    item: {
+      itemType: "weapon",
+      identifier: null,
+      rarity: null,
+      price: null,
+      weight: null,
+      attunement: null,
+      spellLevel: null,
+      spellSchool: null,
+      activation: null,
+      range: null,
+      duration: null,
+      properties: [],
+      descriptionHtml: `<p>${name}</p>`,
+      activities: [],
+      effects: [],
+      advancementCount: 0,
+    },
+  };
+}
+
+const DEFAULT_CACHE_STATS = {
+  entries: 0,
+  bytes: 0,
+  maxEntries: 8,
+  maxBytes: 100_000,
+  idleTtlMs: 600_000,
+  hits: 0,
+  misses: 0,
+  evictions: 0,
+  expired: 0,
+  rejectedOversize: 0,
+};
+
+test("ColdPreviewApp guards journal page switches, close mid-showUuid, mid-thaw entry switch, and permissions", async () => {
+  const { FakeApplicationV2, FakeDOMParser } = createMockDomEnv();
+  const prevDoc = globalThis.document;
+  const prevFoundry = globalThis.foundry;
+  const prevDOMParser = globalThis.DOMParser;
+
+  const page2Gate = createDeferred();
+  const cleanHtmlCalls = [];
+  let enrichCalls = 0;
+
+  globalThis.document = {
+    createElement: tag => new (new FakeApplicationV2().element.constructor)(tag),
+  };
+  globalThis.DOMParser = FakeDOMParser;
+  globalThis.foundry = {
+    applications: {
+      api: { ApplicationV2: FakeApplicationV2 },
+      ux: {
+        TextEditor: {
+          implementation: {
+            async enrichHTML(content) {
+              enrichCalls += 1;
+              if (content.includes("Second page")) {
+                await page2Gate.promise;
+              }
+              return `${content}<script>postEnrich()</script><img src="data:image/svg+xml,<svg onload=1>">`;
+            },
+          },
+        },
+      },
+    },
+    utils: {
+      cleanHTML(html) {
+        cleanHtmlCalls.push(html);
+        return html;
+      },
+    },
+  };
+
+  try {
+    // 1. Rapid journal page switching (no stacked bodies) + cleanHTML pre & post enrichHTML
+    const PreviewApp = createColdPreviewAppClass({
+      async loadPreview(uuid) {
+        if (uuid.includes("JournalEntry")) {
+          return {
+            model: makeJournalModel(uuid),
+            read: { fromCache: false, shardBytes: 120, cached: true },
+          };
+        }
+        return {
+          model: makeItemModel(uuid, uuid.endsWith("A") ? "Sword A" : "Shield B"),
+          read: { fromCache: false, shardBytes: 100, cached: true },
+        };
+      },
+      lookupCatalogEntry: async () => null,
+      getCacheStats: () => DEFAULT_CACHE_STATS,
+      canThawDocumentType: () => true,
+      notify() {},
+    });
+
+    const app = new PreviewApp();
+    await app.showUuid("Compendium.m1.journals.JournalEntry.j1");
+    assert.equal(cleanHtmlCalls.length, 2); // pre + post enrichHTML on initial page 1
+    assert.equal(enrichCalls, 1);
+
+    const tabBtns = app.element.querySelectorAll(".cf-tab-btn");
+    assert.equal(tabBtns.length, 3);
+    const bodyHost = app.element.querySelector(".cf-journal-page");
+
+    // Click Page 2 (slow), then immediately click Page 3 (fast), then resolve Page 2
+    void tabBtns[1].trigger("click");
+    await tabBtns[2].trigger("click");
+    page2Gate.resolve();
+    await new Promise(resolve => setTimeout(resolve, 15));
+
+    const titles = bodyHost.querySelectorAll(".cf-panel-title").map(n => n.textContent);
+    const richBlocks = bodyHost.querySelectorAll(".cf-rich-html");
+    assert.deepEqual(titles, ["Page 3"]);
+    assert.equal(richBlocks.length, 1);
+    assert.ok(richBlocks[0].innerHTML.includes("Third page"));
+    assert.ok(!richBlocks[0].innerHTML.includes("Second page"));
+    assert.ok(!richBlocks[0].innerHTML.includes("<script"));
+    assert.ok(!richBlocks[0].innerHTML.includes("data:image/svg+xml"));
+
+    // 2. Close while showUuid is loading prevents zombie reopen
+    const slowLoadGate = createDeferred();
+    const SlowPreviewApp = createColdPreviewAppClass({
+      async loadPreview() {
+        await slowLoadGate.promise;
+        return {
+          model: makeItemModel("Compendium.m1.items.Item.itZ", "Zombie Item"),
+          read: { fromCache: false, shardBytes: 50, cached: true },
+        };
+      },
+      lookupCatalogEntry: async () => null,
+      getCacheStats: () => DEFAULT_CACHE_STATS,
+      notify() {},
+    });
+    const zombieApp = new SlowPreviewApp();
+    const pendingShow = zombieApp.showUuid("Compendium.m1.items.Item.itZ");
+    await zombieApp.close();
+    slowLoadGate.resolve();
+    await pendingShow;
+    assert.equal(zombieApp.rendered, false);
+    assert.equal(zombieApp.renderCount, 0);
+
+    // 3. Mid-thaw entry switch does not leak notice onto new entry
+    const thawGate = createDeferred();
+    const SwitchThawApp = createColdPreviewAppClass({
+      async loadPreview(uuid) {
+        return {
+          model: makeItemModel(uuid, uuid.endsWith("A") ? "Entry A" : "Entry B"),
+          read: { fromCache: false, shardBytes: 50, cached: true },
+        };
+      },
+      lookupCatalogEntry: async () => null,
+      getCacheStats: () => DEFAULT_CACHE_STATS,
+      async onThaw() {
+        await thawGate.promise;
+        return {
+          snapshotId: "snap-1",
+          rootSourceUuid: "Compendium.m1.items.Item.A",
+          rootWorldUuid: "Item.wA",
+          rootDocument: {},
+          documents: [],
+          createdCount: 1,
+          reusedCount: 0,
+          cyclePatchedCount: 0,
+          externalUuids: [],
+          missing: [],
+          warnings: [],
+        };
+      },
+      notify() {},
+    });
+    const thawApp = new SwitchThawApp();
+    await thawApp.showUuid("Compendium.m1.items.Item.A");
+    const thawBtnA = thawApp.element.querySelector("[data-action='thaw']");
+    const thawingPromise = thawBtnA.trigger("click");
+    await new Promise(resolve => setTimeout(resolve, 10));
+    await thawApp.showUuid("Compendium.m1.items.Item.B");
+    thawGate.resolve();
+    await thawingPromise;
+    assert.equal(thawApp._notice, null);
+    assert.equal(thawApp.element.querySelectorAll(".cf-banner-success").length, 0);
+
+    // 4. canThawDocumentType: () => false disables thaw button & sets permission tooltip
+    let deniedThawCalled = false;
+    const DeniedPreviewApp = createColdPreviewAppClass({
+      async loadPreview(uuid) {
+        return {
+          model: makeItemModel(uuid, "Restricted Item"),
+          read: { fromCache: false, shardBytes: 50, cached: true },
+        };
+      },
+      lookupCatalogEntry: async () => null,
+      getCacheStats: () => DEFAULT_CACHE_STATS,
+      async onThaw() {
+        deniedThawCalled = true;
+        throw new Error("should not run");
+      },
+      canThawDocumentType: () => false,
+      notify() {},
+    });
+    const deniedApp = new DeniedPreviewApp();
+    await deniedApp.showUuid("Compendium.m1.items.Item.R");
+    const deniedBtn = deniedApp.element.querySelector("[data-action='thaw']");
+    assert.equal(deniedBtn.disabled, true);
+    assert.equal(deniedBtn.title, "COLDFISH.Thaw.Error.PermissionDenied");
+    await deniedBtn.trigger("click");
+    assert.equal(deniedThawCalled, false);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.foundry = prevFoundry;
+    globalThis.DOMParser = prevDOMParser;
+  }
+});
+
+test("ColdVaultBrowserApp guards snapshot switch reload, busy thaw sibling disabling, TTL i18n, and _onClose disposal", async () => {
+  const { FakeApplicationV2 } = createMockDomEnv();
+  const prevDoc = globalThis.document;
+  const prevFoundry = globalThis.foundry;
+  const prevHooks = globalThis.Hooks;
+
+  const hooks = new Map();
+  globalThis.document = {
+    createElement: tag => new (new FakeApplicationV2().element.constructor)(tag),
+  };
+  globalThis.foundry = {
+    applications: { api: { ApplicationV2: FakeApplicationV2 } },
+  };
+  globalThis.Hooks = {
+    on(name, fn) {
+      const list = hooks.get(name) ?? [];
+      list.push(fn);
+      hooks.set(name, list);
+      return { name, fn };
+    },
+    off(name, token) {
+      const list = hooks.get(name) ?? [];
+      hooks.set(name, list.filter(f => f !== token.fn));
+    },
+    callAll(name, ...args) {
+      for (const fn of hooks.get(name) ?? []) fn(...args);
+      return true;
+    },
+  };
+
+  try {
+    let activeSnap = "snap-1";
+    let manifestCalls = 0;
+    let failOnSnap2 = false;
+    const notifications = [];
+    const thawGate = createDeferred();
+    const searchGate = createDeferred();
+    let gateSearch = false;
+
+    const entries = [
+      {
+        uuid: "Compendium.m1.items.Item.it1",
+        collection: "m1.items",
+        moduleId: "m1",
+        packName: "items",
+        documentType: "Item",
+        id: "it1",
+        name: "Frost Blade",
+        originalName: null,
+        img: null,
+        shardPath: "shards/m1.items/00.json",
+        deps: [],
+      },
+      {
+        uuid: "Compendium.m1.items.Item.it2",
+        collection: "m1.items",
+        moduleId: "m1",
+        packName: "items",
+        documentType: "Item",
+        id: "it2",
+        name: "Ice Shield",
+        originalName: null,
+        img: null,
+        shardPath: "shards/m1.items/00.json",
+        deps: [],
+      },
+    ];
+
+    const BrowserApp = createColdVaultBrowserAppClass({
+      resolveActiveSnapshot: async () => ({ storePath: "cold-fish", snapshotId: activeSnap }),
+      getSettings: () => ({
+        vaultStorePath: "cold-fish",
+        activeSnapshotId: activeSnap,
+        cacheBudgetMb: 24,
+        cacheIdleMinutes: 15,
+        allowPlayerBrowse: true,
+      }),
+      listSnapshots: async () => ({
+        ok: true,
+        storePath: "cold-fish",
+        registry: {
+          schemaVersion: 1,
+          activeSnapshotId: "snap-1",
+          updatedAt: "2026-11-29T06:00:00.000Z",
+          snapshots: [
+            { snapshotId: "snap-1", builtAt: "2026-11-29T06:00:00.000Z", contentHash: "a".repeat(64), moduleCount: 1, packCount: 1, totalEntries: 2, translatedEntries: 0, shardCount: 1, tiers: ["tier1"] },
+            { snapshotId: "snap-2", builtAt: "2026-11-29T07:00:00.000Z", contentHash: "b".repeat(64), moduleCount: 1, packCount: 1, totalEntries: 2, translatedEntries: 0, shardCount: 1, tiers: ["tier1"] },
+          ],
+        },
+      }),
+      activateSnapshot: async targetId => {
+        activeSnap = targetId ?? "snap-1";
+        globalThis.Hooks.callAll("coldFishSnapshotChanged", { snapshotId: activeSnap });
+        return { snapshotId: activeSnap };
+      },
+      getManifest: async snapId => {
+        manifestCalls += 1;
+        if (failOnSnap2 && snapId === "snap-2") {
+          throw new Error("Manifest load boom");
+        }
+        return {
+          schemaVersion: 1,
+          snapshotId: snapId,
+          contentHash: "a".repeat(64),
+          builtAt: "2026-11-29T06:00:00.000Z",
+          createdAt: "2026-11-29T06:00:00.000Z",
+          tiers: ["tier1"],
+          includedModules: ["m1"],
+          packs: [{ moduleId: "m1", packName: "items", collection: "m1.items", documentType: "Item", label: "Items", entryCount: 2, shardFiles: ["shards/m1.items/00.json"], sourceBytes: 100 }],
+          totalEntries: 2,
+          translatedEntries: 0,
+          shardCount: 1,
+          indexPath: "index/catalog.json",
+          depsPath: "index/deps.json",
+          auditPath: "index/audit.json",
+          sourceDigests: {},
+        };
+      },
+      getCatalogFacets: async () => ({
+        modules: ["m1"],
+        collections: ["m1.items"],
+        documentTypes: ["Item"],
+      }),
+      searchCatalog: async () => {
+        if (gateSearch) {
+          await searchGate.promise;
+        }
+        return { total: entries.length, entries };
+      },
+      openPreview: async () => {},
+      thawEntry: async uuid => {
+        await thawGate.promise;
+        return {
+          snapshotId: activeSnap,
+          rootSourceUuid: uuid,
+          rootWorldUuid: "Item.w1",
+          rootDocument: {},
+          documents: [],
+          createdCount: 1,
+          reusedCount: 0,
+          cyclePatchedCount: 0,
+          externalUuids: [],
+          missing: [],
+          warnings: [],
+        };
+      },
+      findExistingWorldDocument: () => null,
+      collectThawedSourceUuids: () => new Set(),
+      canThawDocumentType: () => true,
+      getCacheStats: () => ({ ...DEFAULT_CACHE_STATS, expired: 3 }),
+      pruneCache: () => 0,
+      clearShardCache: () => {},
+      getUser: () => ({ id: "gm", isGM: true }),
+      localize: key => key,
+      format: (key, data = {}) => `${key}:${JSON.stringify(data)}`,
+      notify: (level, msg) => notifications.push({ level, msg }),
+    });
+
+    const browser = new BrowserApp();
+    await browser.render(true);
+    assert.equal(manifestCalls, 1);
+
+    // Check localized TTL metric card uses COLDFISH.Browser.Cache.ExpiredValue
+    const metricVals = browser.element.querySelectorAll(".cf-metric-val").map(n => n.textContent);
+    assert.ok(metricVals.some(v => v.includes("COLDFISH.Browser.Cache.ExpiredValue") && v.includes('"count":3') && v.includes('"minutes":15')));
+
+    // 1. Busy thaw disables ALL rows' thaw buttons
+    const thawBtnsBefore = browser.element.querySelectorAll("[data-action='thaw']");
+    assert.equal(thawBtnsBefore.length, 2);
+    const thawInFlight = thawBtnsBefore[0].trigger("click");
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const thawBtnsDuring = browser.element.querySelectorAll("[data-action='thaw']");
+    assert.equal(thawBtnsDuring[0].disabled, true);
+    assert.equal(thawBtnsDuring[1].disabled, true);
+    thawGate.resolve();
+    await thawInFlight;
+    const thawBtnsAfter = browser.element.querySelectorAll("[data-action='thaw']");
+    assert.equal(thawBtnsAfter[0].disabled, false);
+    assert.equal(thawBtnsAfter[1].disabled, false);
+
+    // 2. Single refresh on snapshot switch (coldFishSnapshotChanged hook does not trigger duplicate manifest fetch)
+    manifestCalls = 0;
+    const snap2Btn = browser.element
+      .querySelectorAll("[data-action='activate-snapshot']")
+      .find(b => b.getAttribute("data-snapshot-id") === "snap-2");
+    await snap2Btn.trigger("click");
+    assert.equal(manifestCalls, 1);
+    assert.equal(browser.element.querySelectorAll(".cf-banner-success").length, 1);
+
+    // 3. Failed snapshot reload shows error banner & error notification instead of green success
+    activeSnap = "snap-1";
+    await browser.setTab("manage");
+    await browser._refreshSnapshotAndCatalogImpl();
+    failOnSnap2 = true;
+    notifications.length = 0;
+    const snap2BtnAgain = browser.element
+      .querySelectorAll("[data-action='activate-snapshot']")
+      .find(b => b.getAttribute("data-snapshot-id") === "snap-2");
+    await snap2BtnAgain.trigger("click");
+    assert.equal(browser.element.querySelectorAll(".cf-banner-success").length, 0);
+    const errBanners = browser.element.querySelectorAll(".cf-banner-error");
+    assert.equal(errBanners.length, 1);
+    assert.ok(errBanners[0].textContent.includes("Manifest load boom"));
+    assert.equal(notifications.at(-1)?.level, "error");
+
+    // 4. _onClose stops post-await renders
+    failOnSnap2 = false;
+    gateSearch = true;
+    const listHostBeforeClose = browser.element.querySelector(".cf-catalog-list");
+    const pendingRefresh = browser._refreshSnapshotAndCatalogImpl();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    await browser.close();
+    const rowCountAtClose = listHostBeforeClose.children.length;
+    searchGate.resolve();
+    await pendingRefresh;
+    assert.equal(browser._disposed, true);
+    assert.equal(listHostBeforeClose.children.length, rowCountAtClose);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.foundry = prevFoundry;
+    globalThis.Hooks = prevHooks;
+  }
+});
+
+test("resolveColdTargetUuid and ColdPreviewApp handle both 7-segment and 6-segment legacy JournalEntryPage links", async () => {
+  assert.deepEqual(
+    resolveColdTargetUuid("Compendium.atheron.journals.JournalEntry.C2Clfet0ApCc8kVe.JournalEntryPage.yAUVPscgGjjmYne3"),
+    {
+      primaryUuid: "Compendium.atheron.journals.JournalEntry.C2Clfet0ApCc8kVe",
+      pageId: "yAUVPscgGjjmYne3",
+    },
+  );
+  assert.deepEqual(
+    resolveColdTargetUuid("Compendium.atheron.journals.C2Clfet0ApCc8kVe.JournalEntryPage.yAUVPscgGjjmYne3"),
+    {
+      primaryUuid: "Compendium.atheron.journals.C2Clfet0ApCc8kVe",
+      pageId: "yAUVPscgGjjmYne3",
+    },
+  );
+  assert.deepEqual(
+    resolveColdTargetUuid("Compendium.milandos.actors.OJFlizokxFfeoeXD.Item.ZSAZlsJfZUHyFPSR"),
+    {
+      primaryUuid: "Compendium.milandos.actors.OJFlizokxFfeoeXD",
+      pageId: null,
+    },
+  );
+
+  const { FakeApplicationV2, FakeDOMParser } = createMockDomEnv();
+  const prevDoc = globalThis.document;
+  const prevFoundry = globalThis.foundry;
+  const prevDOMParser = globalThis.DOMParser;
+
+  globalThis.document = {
+    createElement: tag => new (new FakeApplicationV2().element.constructor)(tag),
+  };
+  globalThis.DOMParser = FakeDOMParser;
+  globalThis.foundry = {
+    applications: {
+      api: { ApplicationV2: FakeApplicationV2 },
+    },
+  };
+
+  try {
+    const journalUuid = "Compendium.atheron.journals.JournalEntry.C2Clfet0ApCc8kVe";
+    const lookedUp = [];
+    const PreviewApp = createColdPreviewAppClass({
+      async loadPreview(uuid) {
+        if (uuid === journalUuid) {
+          return {
+            model: {
+              ...makeJournalModel(journalUuid),
+              journal: {
+                pageCount: 2,
+                pages: [
+                  { id: "p1", name: "Page 1", type: "text", level: 1, sort: 1, textHtml: "<p>First</p>", imageSrc: null, caption: null, src: null },
+                  { id: "yAUVPscgGjjmYne3", name: "Target Page", type: "text", level: 1, sort: 2, textHtml: "<p>Target</p>", imageSrc: null, caption: null, src: null },
+                ],
+              },
+            },
+            read: { fromCache: false, shardBytes: 100, cached: true },
+          };
+        }
+        const item = makeItemModel("Compendium.atheron.items.Item.it1", "Caller");
+        item.item.descriptionHtml =
+          '<p><a class="content-link" data-uuid="Compendium.atheron.journals.C2Clfet0ApCc8kVe.JournalEntryPage.yAUVPscgGjjmYne3">Page Link</a></p>';
+        return {
+          model: item,
+          read: { fromCache: false, shardBytes: 80, cached: true },
+        };
+      },
+      async lookupCatalogEntry(primaryUuid) {
+        lookedUp.push(primaryUuid);
+        if (primaryUuid === "Compendium.atheron.journals.C2Clfet0ApCc8kVe") {
+          return {
+            uuid: journalUuid,
+            collection: "atheron.journals",
+            moduleId: "atheron",
+            packName: "journals",
+            documentType: "JournalEntry",
+            id: "C2Clfet0ApCc8kVe",
+            name: "Atheron Journal",
+            originalName: null,
+            img: null,
+            shardPath: "shards/atheron.journals/00.json",
+            deps: [],
+          };
+        }
+        return null;
+      },
+      getCacheStats: () => DEFAULT_CACHE_STATS,
+      notify() {},
+    });
+
+    const app = new PreviewApp();
+    await app.showUuid("Compendium.atheron.items.Item.it1");
+    assert.deepEqual(lookedUp, ["Compendium.atheron.journals.C2Clfet0ApCc8kVe"]);
+
+    const coldLink = app.element.querySelector("a.cf-cold-link");
+    assert.ok(coldLink);
+    assert.equal(coldLink.getAttribute("data-cf-page-id"), "yAUVPscgGjjmYne3");
+    await coldLink.trigger("click");
+    await new Promise(resolve => setTimeout(resolve, 15));
+
+    assert.equal(app._model?.uuid, journalUuid);
+    assert.equal(app._activePageId, "yAUVPscgGjjmYne3");
+    assert.equal(
+      app.element.querySelector(".cf-journal-page")?.querySelector(".cf-panel-title")?.textContent,
+      "Target Page",
+    );
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.foundry = prevFoundry;
+    globalThis.DOMParser = prevDOMParser;
+  }
+});

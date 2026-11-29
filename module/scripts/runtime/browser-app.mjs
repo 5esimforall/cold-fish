@@ -226,7 +226,7 @@ export function createColdVaultBrowserAppClass(deps) {
       this._searchInput = null;
       /** @type {((tab: "catalog" | "manage") => void) | null} */
       this._setTabImpl = null;
-      /** @type {(() => Promise<void>) | null} */
+      /** @type {(() => Promise<{ ok: true } | { ok: false, error: string }>) | null} */
       this._refreshSnapshotAndCatalogImpl = null;
       /** @type {(() => Promise<void>) | null} */
       this._refreshWorldThawedImpl = null;
@@ -238,6 +238,8 @@ export function createColdVaultBrowserAppClass(deps) {
       this._searchTimer = null;
       /** @type {ReturnType<typeof setTimeout> | null} */
       this._worldRefreshTimer = null;
+      this._disposed = false;
+      this._switchingSnapshot = false;
     }
 
     /**
@@ -255,6 +257,7 @@ export function createColdVaultBrowserAppClass(deps) {
      * @returns {Promise<HTMLElement>}
      */
     async _renderHTML() {
+      this._disposed = false;
       if (this._shellRoot) {
         return this._shellRoot;
       }
@@ -275,8 +278,8 @@ export function createColdVaultBrowserAppClass(deps) {
       /** @type {Set<string>} */
       let thawedUuids = collectThawedSourceUuids();
       let catalogReqSeq = 0;
+      let refreshSeq = 0;
       let busyThawUuid = /** @type {string | null} */ (null);
-      let switchingSnapshot = false;
       /** @type {{ level: "info" | "error", text: string } | null} */
       let statusBanner = null;
 
@@ -481,7 +484,10 @@ export function createColdVaultBrowserAppClass(deps) {
           [t("COLDFISH.Browser.Cache.Metric.Evictions"), String(stats.evictions)],
           [
             t("COLDFISH.Browser.Cache.Metric.Expired"),
-            `${stats.expired} (${settings.cacheIdleMinutes}m TTL)`,
+            tf("COLDFISH.Browser.Cache.ExpiredValue", {
+              count: stats.expired,
+              minutes: settings.cacheIdleMinutes,
+            }),
           ],
           [t("COLDFISH.Browser.Cache.Metric.Oversize"), String(stats.rejectedOversize)],
         ];
@@ -509,7 +515,7 @@ export function createColdVaultBrowserAppClass(deps) {
           revertBtn.type = "button";
           revertBtn.className = "cf-btn";
           revertBtn.setAttribute("data-action", "revert-registry-default");
-          revertBtn.disabled = switchingSnapshot;
+          revertBtn.disabled = this._switchingSnapshot;
           revertBtn.textContent = tf("COLDFISH.Browser.Snapshots.RevertDefault", { id: regActiveId });
           revertBtn.addEventListener("click", async () => {
             await handleSwitchSnapshot(null);
@@ -521,7 +527,7 @@ export function createColdVaultBrowserAppClass(deps) {
           rollbackBtn.type = "button";
           rollbackBtn.className = "cf-btn";
           rollbackBtn.setAttribute("data-action", "rollback-previous");
-          rollbackBtn.disabled = switchingSnapshot;
+          rollbackBtn.disabled = this._switchingSnapshot;
           rollbackBtn.textContent = tf("COLDFISH.Browser.Snapshots.RollbackPrevious", {
             id: this._previousSnapshotId,
           });
@@ -626,7 +632,7 @@ export function createColdVaultBrowserAppClass(deps) {
           switchBtn.className = `cf-btn${isActive ? "" : " cf-btn-primary"}`;
           switchBtn.setAttribute("data-action", "activate-snapshot");
           switchBtn.setAttribute("data-snapshot-id", snap.snapshotId);
-          switchBtn.disabled = isActive || switchingSnapshot;
+          switchBtn.disabled = isActive || this._switchingSnapshot;
           switchBtn.textContent = isActive
             ? t("COLDFISH.Browser.Snapshots.InUse")
             : t("COLDFISH.Browser.Snapshots.Activate");
@@ -695,6 +701,7 @@ export function createColdVaultBrowserAppClass(deps) {
       };
 
       const renderCatalogRows = async () => {
+        if (this._disposed) return;
         const reqId = ++catalogReqSeq;
         if (!resolvedSnapshotId) {
           listHost.replaceChildren(el("div", t("COLDFISH.Error.NoActiveSnapshot"), "cf-banner"));
@@ -714,7 +721,7 @@ export function createColdVaultBrowserAppClass(deps) {
             },
             { snapshotId: resolvedSnapshotId },
           );
-          if (reqId !== catalogReqSeq) return;
+          if (this._disposed || reqId !== catalogReqSeq) return;
 
           const totalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
           if (this._page >= totalPages) {
@@ -792,8 +799,10 @@ export function createColdVaultBrowserAppClass(deps) {
               previewBtn.addEventListener("click", async () => {
                 try {
                   await openPreview(entry.uuid, { snapshotId: resolvedSnapshotId });
+                  if (this._disposed) return;
                   renderTelemetry();
                 } catch (err) {
+                  if (this._disposed) return;
                   const msg = err instanceof Error ? err.message : String(err);
                   statusBanner = { level: "error", text: msg };
                   renderBanner();
@@ -824,7 +833,7 @@ export function createColdVaultBrowserAppClass(deps) {
               thawBtn.type = "button";
               thawBtn.className = "cf-btn cf-btn-primary";
               thawBtn.setAttribute("data-action", "thaw");
-              thawBtn.disabled = !permitted || busyThawUuid === entry.uuid;
+              thawBtn.disabled = !permitted || Boolean(busyThawUuid);
               thawBtn.textContent =
                 busyThawUuid === entry.uuid
                   ? t("COLDFISH.Thaw.Button.Thawing")
@@ -835,14 +844,19 @@ export function createColdVaultBrowserAppClass(deps) {
                 thawBtn.title = t("COLDFISH.Thaw.Error.PermissionDenied");
               }
               thawBtn.addEventListener("click", async () => {
-                if (!permitted || busyThawUuid) return;
+                if (!permitted || busyThawUuid || this._disposed) return;
                 busyThawUuid = entry.uuid;
                 await renderCatalogRows();
+                if (this._disposed) {
+                  busyThawUuid = null;
+                  return;
+                }
                 try {
                   const res = await thawEntry(entry.uuid, {
                     snapshotId: resolvedSnapshotId,
                     openSheet: false,
                   });
+                  if (this._disposed) return;
                   thawedUuids = collectThawedSourceUuids();
                   const msg = tf("COLDFISH.Thaw.Success", {
                     created: res.createdCount,
@@ -852,14 +866,19 @@ export function createColdVaultBrowserAppClass(deps) {
                   renderBanner();
                   notify("info", msg);
                 } catch (err) {
+                  if (this._disposed) return;
                   const msg = err instanceof Error ? err.message : String(err);
                   statusBanner = { level: "error", text: msg };
                   renderBanner();
                   notify("error", msg);
                 } finally {
                   busyThawUuid = null;
-                  await renderCatalogRows();
-                  renderTelemetry();
+                  if (!this._disposed) {
+                    await renderCatalogRows();
+                    if (!this._disposed) {
+                      renderTelemetry();
+                    }
+                  }
                 }
               });
               actionsCol.append(thawBtn);
@@ -872,15 +891,27 @@ export function createColdVaultBrowserAppClass(deps) {
           prevBtn.disabled = this._page <= 0;
           nextBtn.disabled = this._page + 1 >= totalPages;
         } catch (err) {
-          if (reqId !== catalogReqSeq) return;
+          if (this._disposed || reqId !== catalogReqSeq) return;
           const msg = err instanceof Error ? err.message : String(err);
           listHost.replaceChildren(el("div", msg, "cf-banner cf-banner-error"));
         }
       };
 
+      /**
+       * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+       */
       const refreshSnapshotAndCatalog = async () => {
+        if (this._disposed) {
+          return { ok: false, error: "Disposed" };
+        }
+        const reqId = ++refreshSeq;
+        /** @type {{ ok: true } | { ok: false, error: string }} */
+        let outcome = { ok: true };
         try {
           const [resolved, regRes] = await Promise.all([resolveActiveSnapshot(), listSnapshots()]);
+          if (this._disposed || reqId !== refreshSeq) {
+            return { ok: false, error: "Superseded" };
+          }
           resolvedSnapshotId = resolved.snapshotId;
           registryState = regRes;
           thawedUuids = collectThawedSourceUuids();
@@ -890,6 +921,9 @@ export function createColdVaultBrowserAppClass(deps) {
               getManifest(resolvedSnapshotId),
               getCatalogFacets({ snapshotId: resolvedSnapshotId }),
             ]);
+            if (this._disposed || reqId !== refreshSeq) {
+              return { ok: false, error: "Superseded" };
+            }
             currentManifest = manifest;
             currentFacets = facets;
             packLabels = new Map(manifest.packs.map(p => [p.collection, p.label || p.collection]));
@@ -902,30 +936,47 @@ export function createColdVaultBrowserAppClass(deps) {
             this._page = 0;
           }
         } catch (err) {
+          if (this._disposed || reqId !== refreshSeq) {
+            return { ok: false, error: err instanceof Error ? err.message : String(err) };
+          }
+          const msg = err instanceof Error ? err.message : String(err);
           statusBanner = {
             level: "error",
-            text: err instanceof Error ? err.message : String(err),
+            text: msg,
           };
+          outcome = { ok: false, error: msg };
         }
 
+        if (this._disposed || reqId !== refreshSeq) {
+          return { ok: false, error: "Superseded" };
+        }
         renderBanner();
         populateSelectOptions();
         renderTelemetry();
         renderSnapshotsPanel();
         await renderCatalogRows();
+        return outcome;
       };
 
       const handleSwitchSnapshot = async (/** @type {string | null} */ targetId) => {
-        if (switchingSnapshot) return;
+        if (this._switchingSnapshot || this._disposed) return;
         const prev = resolvedSnapshotId;
-        switchingSnapshot = true;
+        this._switchingSnapshot = true;
         renderSnapshotsPanel();
         try {
           await activateSnapshot(targetId);
+          if (this._disposed) return;
           if (prev && prev !== targetId) {
             this._previousSnapshotId = prev;
           }
-          await refreshSnapshotAndCatalog();
+          const refreshRes = await refreshSnapshotAndCatalog();
+          if (this._disposed) return;
+          if (!refreshRes.ok) {
+            statusBanner = { level: "error", text: refreshRes.error };
+            renderBanner();
+            notify("error", refreshRes.error);
+            return;
+          }
           const msg = tf("COLDFISH.Browser.Snapshots.ActivatedNotice", {
             id: resolvedSnapshotId ?? t("COLDFISH.Browser.None"),
           });
@@ -933,13 +984,16 @@ export function createColdVaultBrowserAppClass(deps) {
           renderBanner();
           notify("info", msg);
         } catch (err) {
+          if (this._disposed) return;
           const msg = err instanceof Error ? err.message : String(err);
           statusBanner = { level: "error", text: msg };
           renderBanner();
           notify("error", msg);
         } finally {
-          switchingSnapshot = false;
-          renderSnapshotsPanel();
+          this._switchingSnapshot = false;
+          if (!this._disposed) {
+            renderSnapshotsPanel();
+          }
         }
       };
 
@@ -962,6 +1016,7 @@ export function createColdVaultBrowserAppClass(deps) {
       this._refreshSnapshotAndCatalogImpl = refreshSnapshotAndCatalog;
       this._refreshTelemetryImpl = renderTelemetry;
       this._refreshWorldThawedImpl = async () => {
+        if (this._disposed) return;
         thawedUuids = collectThawedSourceUuids();
         await renderCatalogRows();
       };
@@ -975,6 +1030,7 @@ export function createColdVaultBrowserAppClass(deps) {
         if (this._searchTimer) clearTimeout(this._searchTimer);
         this._searchTimer = setTimeout(() => {
           this._searchTimer = null;
+          if (this._disposed) return;
           void renderCatalogRows();
         }, SEARCH_DEBOUNCE_MS);
       });
@@ -1063,14 +1119,17 @@ export function createColdVaultBrowserAppClass(deps) {
     _registerLiveHooks() {
       if (this._hookIds.length > 0 || typeof globalThis.Hooks?.on !== "function") return;
       const snapId = Hooks.on("coldFishSnapshotChanged", () => {
+        if (this._switchingSnapshot || this._disposed) return;
         void this._refreshSnapshotAndCatalogImpl?.();
       });
       this._hookIds.push(["coldFishSnapshotChanged", snapId]);
 
       const scheduleThawRefresh = () => {
+        if (this._disposed) return;
         if (this._worldRefreshTimer) clearTimeout(this._worldRefreshTimer);
         this._worldRefreshTimer = setTimeout(() => {
           this._worldRefreshTimer = null;
+          if (this._disposed) return;
           void this._refreshWorldThawedImpl?.();
         }, WORLD_REFRESH_DEBOUNCE_MS);
       };
@@ -1085,6 +1144,8 @@ export function createColdVaultBrowserAppClass(deps) {
      */
     _onClose(options) {
       super._onClose?.(options);
+      this._disposed = true;
+      this._switchingSnapshot = false;
       if (typeof globalThis.Hooks?.off === "function") {
         for (const [hookName, hookId] of this._hookIds) {
           Hooks.off(hookName, hookId);
