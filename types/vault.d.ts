@@ -172,3 +172,257 @@ export interface ClosureResolution {
   cycles: string[][];
   externalUuids: string[];
 }
+
+export interface VaultRegistryFetchResult {
+  ok: boolean;
+  storePath: string;
+  registry: VaultRegistry | null;
+  notFound?: boolean;
+  error?: string;
+}
+
+export interface ColdCatalogFilter {
+  text?: string;
+  moduleId?: string | null;
+  collection?: string | null;
+  documentType?: string | null;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ColdCatalogFacets {
+  modules: string[];
+  collections: string[];
+  documentTypes: string[];
+}
+
+export interface ColdCatalogSearchResult {
+  total: number;
+  entries: ColdIndexEntry[];
+}
+
+export interface ColdDocumentReadResult {
+  snapshotId: string;
+  entry: ColdIndexEntry;
+  document: Record<string, unknown>;
+  fromCache: boolean;
+  shardBytes: number;
+  cached: boolean;
+}
+
+export interface ColdPreviewBadge {
+  labelKey: string;
+  value: string;
+}
+
+export interface ColdPreviewDepRef {
+  uuid: string;
+  name: string;
+  documentType: string;
+}
+
+export interface ColdPreviewItemSection {
+  itemType: string;
+  identifier: string | null;
+  rarity: string | null;
+  price: string | null;
+  weight: string | null;
+  attunement: string | null;
+  spellLevel: number | null;
+  spellSchool: string | null;
+  activation: string | null;
+  range: string | null;
+  duration: string | null;
+  properties: string[];
+  descriptionHtml: string;
+  activities: Array<{ name: string; type: string }>;
+  effects: Array<{ name: string; disabled: boolean }>;
+  advancementCount: number;
+}
+
+export interface ColdPreviewActorAbility {
+  key: string;
+  labelKey: string;
+  value: number;
+  mod: number;
+  save: number | null;
+}
+
+export interface ColdPreviewActorEmbeddedItem {
+  name: string;
+  type: string;
+  img: string | null;
+}
+
+export interface ColdPreviewActorSection {
+  actorType: string;
+  cr: string | null;
+  xp: number | null;
+  size: string | null;
+  creatureType: string | null;
+  alignment: string | null;
+  ac: string | null;
+  hp: {
+    value: number | null;
+    max: number | null;
+    formula: string | null;
+  };
+  movement: string | null;
+  senses: string | null;
+  languages: string | null;
+  resistances: string | null;
+  immunities: string | null;
+  conditionImmunities: string | null;
+  tokenImg: string | null;
+  abilities: ColdPreviewActorAbility[];
+  embeddedItems: {
+    actions: ColdPreviewActorEmbeddedItem[];
+    spells: ColdPreviewActorEmbeddedItem[];
+    features: ColdPreviewActorEmbeddedItem[];
+    equipment: ColdPreviewActorEmbeddedItem[];
+  };
+  biographyHtml: string;
+}
+
+export interface ColdPreviewJournalPage {
+  id: string;
+  name: string;
+  type: string;
+  level: number;
+  sort: number;
+  textHtml: string;
+  imageSrc: string | null;
+  caption: string | null;
+  src: string | null;
+}
+
+export interface ColdPreviewJournalSection {
+  pageCount: number;
+  pages: ColdPreviewJournalPage[];
+}
+
+export interface ColdPreviewRollTableResult {
+  id: string;
+  range: [number, number];
+  rangeLabel: string;
+  text: string;
+  descriptionHtml: string;
+  img: string | null;
+  documentUuid: string | null;
+  type: string | null;
+}
+
+export interface ColdPreviewRollTableSection {
+  formula: string | null;
+  replacement: boolean;
+  displayRoll: boolean;
+  descriptionHtml: string;
+  resultCount: number;
+  results: ColdPreviewRollTableResult[];
+}
+
+export interface ColdPreviewSceneSection {
+  width: number | null;
+  height: number | null;
+  gridSize: number | null;
+  gridDistance: number | null;
+  gridUnits: string | null;
+  darkness: number;
+  tokenVision: boolean;
+  thumb: string | null;
+  backgroundSrc: string | null;
+  foregroundSrc: string | null;
+  counts: {
+    walls: number;
+    lights: number;
+    tokens: number;
+    notes: number;
+    sounds: number;
+    tiles: number;
+    drawings: number;
+    regions: number;
+  };
+  notes: Array<{
+    text: string;
+    entryId: string | null;
+  }>;
+}
+
+export interface ColdPreviewGenericSection {
+  summaryEntries: Array<{
+    label: string;
+    value: string;
+  }>;
+  descriptionHtml: string;
+}
+
+export type ColdPreviewKind = "Item" | "Actor" | "JournalEntry" | "RollTable" | "Scene" | "Generic";
+
+export interface ColdPreviewModel {
+  uuid: string;
+  collection: string;
+  moduleId: string;
+  packLabel: string;
+  documentType: string;
+  snapshotId: string;
+  name: string;
+  originalName: string | null;
+  subtype: string | null;
+  img: string | null;
+  heroImg: string | null;
+  sourceLabel: string | null;
+  badges: ColdPreviewBadge[];
+  deps: ColdPreviewDepRef[];
+  kind: ColdPreviewKind;
+  item?: ColdPreviewItemSection;
+  actor?: ColdPreviewActorSection;
+  journal?: ColdPreviewJournalSection;
+  rollTable?: ColdPreviewRollTableSection;
+  scene?: ColdPreviewSceneSection;
+  generic?: ColdPreviewGenericSection;
+}
+
+export interface ColdVaultClientOptions {
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+  getRoute?: (relPath: string) => string;
+  cacheOptions?: Partial<LruCacheOptions>;
+  autoPruneIntervalMs?: number;
+}
+
+export interface ColdVaultLoadedState {
+  manifestSnapshotId: string | null;
+  catalogSnapshotId: string | null;
+  catalogEntries: number;
+  depsSnapshotId: string | null;
+}
+
+export interface ColdVaultClient {
+  fetchRegistry(storePath?: string): Promise<VaultRegistryFetchResult>;
+  fetchManifest(storePath: string, snapshotId: string): Promise<VaultManifest>;
+  fetchCatalog(storePath: string, snapshotId: string): Promise<ColdIndexEntry[]>;
+  fetchDeps(storePath: string, snapshotId: string): Promise<Record<string, string[]>>;
+  searchCatalog(storePath: string, snapshotId: string, filter?: ColdCatalogFilter): Promise<ColdCatalogSearchResult>;
+  getCatalogFacets(storePath: string, snapshotId: string): Promise<ColdCatalogFacets>;
+  getCatalogEntry(storePath: string, snapshotId: string, uuid: string): Promise<ColdIndexEntry | null>;
+  readDocument(storePath: string, snapshotId: string, uuid: string): Promise<ColdDocumentReadResult>;
+  buildPreviewModel(
+    storePath: string,
+    snapshotId: string,
+    uuid: string,
+  ): Promise<{
+    model: ColdPreviewModel;
+    read: {
+      fromCache: boolean;
+      shardBytes: number;
+      cached: boolean;
+    };
+  }>;
+  reconfigureCache(options: Partial<LruCacheOptions>): void;
+  pruneCache(): number;
+  clearShardCache(): void;
+  clearAllCaches(): void;
+  getCacheStats(): LruCacheStats;
+  getLoadedState(): ColdVaultLoadedState;
+  dispose(): void;
+}

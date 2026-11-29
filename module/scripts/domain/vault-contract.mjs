@@ -1,14 +1,52 @@
 // @ts-check
 
 /**
+ * @typedef {import('../../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry
+ * @typedef {import('../../../types/vault.d.ts').ColdShardPayload} ColdShardPayload
  * @typedef {import('../../../types/vault.d.ts').VaultManifest} VaultManifest
  * @typedef {import('../../../types/vault.d.ts').VaultRegistry} VaultRegistry
  */
 
 export const VAULT_SCHEMA_VERSION = 1;
+export const DEFAULT_VAULT_STORE_PATH = "cold-fish";
 
 const SNAPSHOT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
+const SHARD_REL_PATH_PATTERN = /^shards\/[a-zA-Z0-9._-]+\/[0-9a-f]{2}\.json$/;
+const SHARD_ID_PATTERN = /^[0-9a-f]{2}$/;
+const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+/**
+ * Normalize and validate a vault store path relative to Foundry `Data/`.
+ * Rejects empty paths, URL schemes, path traversal (`..`), and dot-prefixed segments.
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function normalizeVaultStorePath(raw) {
+  if (typeof raw !== "string") {
+    throw new Error("Vault store path must be a non-empty string");
+  }
+  const normalized = raw.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!normalized || URL_SCHEME_PATTERN.test(normalized)) {
+    throw new Error(`Invalid vault store path: "${String(raw)}"`);
+  }
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.some(seg => seg === "." || seg === ".." || seg.startsWith("."))) {
+    throw new Error(`Unsafe vault store path: "${String(raw)}"`);
+  }
+  return segments.join("/");
+}
+
+/**
+ * Validate a snapshot relative shard path (`shards/<collection>/<xx>.json`).
+ * @param {unknown} relPath
+ * @returns {relPath is string}
+ */
+export function isValidShardRelPath(relPath) {
+  if (typeof relPath !== "string") return false;
+  if (relPath.includes("..")) return false;
+  return SHARD_REL_PATH_PATTERN.test(relPath);
+}
 
 /**
  * Validate a snapshot identifier against safe single-directory naming rules.
@@ -150,4 +188,66 @@ export function validateVaultRegistry(raw) {
     throw new Error("Vault registry updatedAt must be a valid ISO timestamp");
   }
   return /** @type {VaultRegistry} */ (/** @type {unknown} */ (raw));
+}
+
+/**
+ * Validate a parsed ColdShardPayload object.
+ * @param {unknown} raw
+ * @returns {ColdShardPayload}
+ */
+export function validateColdShardPayload(raw) {
+  if (!isPlainObject(raw)) {
+    throw new Error("Cold shard payload must be a JSON object");
+  }
+  if (raw.schemaVersion !== VAULT_SCHEMA_VERSION) {
+    throw new Error(`Unsupported cold shard schemaVersion: ${String(raw.schemaVersion)}`);
+  }
+  if (typeof raw.collection !== "string" || !raw.collection.trim()) {
+    throw new Error("Cold shard payload requires a non-empty collection string");
+  }
+  if (typeof raw.shardId !== "string" || !SHARD_ID_PATTERN.test(raw.shardId)) {
+    throw new Error(`Invalid cold shardId: ${String(raw.shardId)}`);
+  }
+  if (!isPlainObject(raw.entries)) {
+    throw new Error("Cold shard payload entries must be a JSON object");
+  }
+  return /** @type {ColdShardPayload} */ (/** @type {unknown} */ (raw));
+}
+
+/**
+ * Validate a parsed ColdIndexEntry array (`index/catalog.json`).
+ * @param {unknown} raw
+ * @returns {ColdIndexEntry[]}
+ */
+export function validateColdCatalog(raw) {
+  if (!Array.isArray(raw)) {
+    throw new Error("Cold vault catalog must be a JSON array");
+  }
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = raw[i];
+    if (!isPlainObject(entry)) {
+      throw new Error(`Cold catalog entry at index ${i} must be an object`);
+    }
+    for (const key of ["uuid", "collection", "moduleId", "packName", "documentType", "id"]) {
+      if (typeof entry[key] !== "string" || !entry[key]) {
+        throw new Error(`Cold catalog entry[${i}] missing non-empty "${key}"`);
+      }
+    }
+    if (typeof entry.name !== "string") {
+      throw new Error(`Cold catalog entry[${i}] requires a string "name"`);
+    }
+    if (entry.originalName !== undefined && entry.originalName !== null && typeof entry.originalName !== "string") {
+      throw new Error(`Cold catalog entry[${i}] has invalid "originalName"`);
+    }
+    if (entry.img !== undefined && entry.img !== null && typeof entry.img !== "string") {
+      throw new Error(`Cold catalog entry[${i}] has invalid "img"`);
+    }
+    if (!isValidShardRelPath(entry.shardPath)) {
+      throw new Error(`Cold catalog entry[${i}] has invalid shardPath "${String(entry.shardPath)}"`);
+    }
+    if (!Array.isArray(entry.deps) || entry.deps.some(d => typeof d !== "string")) {
+      throw new Error(`Cold catalog entry[${i}] must have a string[] "deps" array`);
+    }
+  }
+  return /** @type {ColdIndexEntry[]} */ (raw);
 }

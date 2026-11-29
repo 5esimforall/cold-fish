@@ -1,0 +1,340 @@
+.cold-fish-preview .window-content {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.cold-fish-preview-root {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.75rem 0.9rem;
+  height: 100%;
+  overflow-y: auto;
+  font-size: 0.92rem;
+}
+
+.cold-fish-preview-root .cf-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.cold-fish-preview-root .cf-btn {
+  padding: 0.25rem 0.6rem;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.cold-fish-preview-root .cf-readonly-notice {
+  flex: 1 1 auto;
+  font-size: 0.82rem;
+  opacity: 0.85;
+  padding: 0.3rem 0.55rem;
+  border-radius: 4px;
+  background: rgba(96, 150, 210, 0.14);
+  border: 1px solid rgba(96, 150, 210, 0.32);
+}
+
+.cold-fish-preview-root .cf-banner {
+  padding: 0.6rem 0.75rem;
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.12);
+}
+
+.cold-fish-preview-root .cf-banner-error {
+  background: rgba(190, 50, 50, 0.16);
+  border: 1px solid rgba(200, 60, 60, 0.45);
+}
+
+.cold-fish-preview-root .cf-preview-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--color-border-light-primary, rgba(128, 128, 128, 0.3));
+}
+
+.cold-fish-preview-root .cf-header-thumb {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  flex: 0 0 auto;
+}
+
+.cold-fish-preview-root .cf-header-token {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  flex: 0 0 auto;
+}
+
+.cold-fish-preview-root .cf-title-col {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cold-fish-preview-root .cf-preview-title {
+  margin: 0;
+  font-size: 1.2rem;
+  line-height: 1.25;
+}
+
+.cold-fish-preview-root .cf-original-name {
+  font-size: 0.85rem;
+  opacity: 0.78;
+  margin-top: 0.1rem;
+}
+
+.cold-fish-preview-root .cf-submeta {
+  font-size: 0.8rem;
+  opacity: 0.75;
+  margin-top: 0.18rem;
+  word-break: break-word;
+}
+
+.cold-fish-preview-root .cf-badge-row,
+.cold-fish-preview-root .cf-pill-row,
+.cold-fish-preview-root .cf-dep-row,
+.cold-fish-preview-root .cf-page-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+}
+
+.cold-fish-preview-root .cf-badge,
+.cold-fish-preview-root .cf-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.48rem;
+  font-size: 0.78rem;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.16);
+  border: 1px solid rgba(128, 128, 128, 0.28);
+}
+
+.cold-fish-preview-root .cf-pill-label {
+  font-weight: 600;
+  font-size: 0.82rem;
+  align-self: center;
+}
+
+.cold-fish-preview-root .cf-preview-body {
+  flex: 1 1 auto;
+}
+
+.cold-fish-preview-root .cf-section-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.cold-fish-preview-root .cf-kv-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 0.85rem;
+  margin: 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 6px;
+  background: rgba(128, 128, 128, 0.08);
+}
+
+.cold-fish-preview-root .cf-kv-grid dt {
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.cold-fish-preview-root .cf-kv-grid dd {
+  margin: 0;
+  word-break: break-word;
+}
+
+.cold-fish-preview-root .cf-ability-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.cold-fish-preview-root .cf-ability-card {
+  text-align: center;
+  padding: 0.4rem 0.25rem;
+  border-radius: 6px;
+  background: rgba(128, 128, 128, 0.1);
+  border: 1px solid rgba(128, 128, 128, 0.22);
+}
+
+.cold-fish-preview-root .cf-ability-label {
+  font-size: 0.75rem;
+  font-weight: 700;
+  opacity: 0.8;
+}
+
+.cold-fish-preview-root .cf-ability-score {
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.cold-fish-preview-root .cf-ability-save {
+  font-size: 0.74rem;
+  opacity: 0.78;
+}
+
+.cold-fish-preview-root .cf-panel {
+  padding: 0.55rem 0.7rem;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.24);
+  background: rgba(128, 128, 128, 0.05);
+}
+
+.cold-fish-preview-root .cf-panel-title {
+  margin: 0 0 0.4rem;
+  font-size: 0.96rem;
+  font-weight: 600;
+}
+
+.cold-fish-preview-root .cf-rich-html img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+}
+
+.cold-fish-preview-root .cf-compact-list,
+.cold-fish-preview-root .cf-actor-items {
+  margin: 0;
+  padding-left: 1.15rem;
+}
+
+.cold-fish-preview-root .cf-actor-items {
+  list-style: none;
+  padding-left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+
+.cold-fish-preview-root .cf-actor-item-row,
+.cold-fish-preview-root .cf-result-line {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.cold-fish-preview-root .cf-actor-item-name {
+  flex: 1 1 auto;
+}
+
+.cold-fish-preview-root .cf-actor-item-type {
+  font-size: 0.78rem;
+  opacity: 0.7;
+}
+
+.cold-fish-preview-root .cf-mini-icon {
+  width: 22px;
+  height: 22px;
+  object-fit: cover;
+  border-radius: 3px;
+  flex: 0 0 auto;
+}
+
+.cold-fish-preview-root .cf-tab-btn,
+.cold-fish-preview-root .cf-dep-pill {
+  padding: 0.25rem 0.55rem;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.82rem;
+}
+
+.cold-fish-preview-root .cf-tab-btn.is-active {
+  font-weight: 700;
+  outline: 1px solid rgba(96, 150, 210, 0.75);
+}
+
+.cold-fish-preview-root .cf-journal-image,
+.cold-fish-preview-root .cf-scene-image {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  margin: 0 auto;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.3);
+}
+
+.cold-fish-preview-root .cf-rolltable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+
+.cold-fish-preview-root .cf-rolltable th,
+.cold-fish-preview-root .cf-rolltable td {
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.22);
+  text-align: left;
+  vertical-align: top;
+}
+
+.cold-fish-preview-root .cf-range-cell {
+  width: 5.5rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cold-fish-preview-root .cf-counts-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.cold-fish-preview-root .cf-count-card {
+  text-align: center;
+  padding: 0.45rem 0.3rem;
+  border-radius: 6px;
+  background: rgba(128, 128, 128, 0.1);
+  border: 1px solid rgba(128, 128, 128, 0.22);
+}
+
+.cold-fish-preview-root .cf-count-val {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.cold-fish-preview-root .cf-count-label {
+  font-size: 0.76rem;
+  opacity: 0.78;
+}
+
+.cold-fish-preview-root .cf-cold-link {
+  color: #5ca8ff;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.cold-fish-preview-root .cf-muted {
+  opacity: 0.72;
+}
+
+.cold-fish-preview-root .cf-mono-path {
+  font-family: monospace;
+  font-size: 0.82rem;
+  word-break: break-all;
+}
+
+.cold-fish-preview-root .cf-preview-footer {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid rgba(128, 128, 128, 0.28);
+  font-size: 0.78rem;
+  opacity: 0.82;
+}

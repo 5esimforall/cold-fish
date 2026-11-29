@@ -48,3 +48,13 @@ node tools/vault.mjs delete --store "<Foundry>/Data/cold-fish" --id "<snapshot-i
 ```bash
 node tools/fvtt-dev.mjs --world arenae --link cold-fish
 ```
+
+## 运行期公共 API（M2）
+
+模组就绪后在 `game.modules.get("cold-fish").api` 暴露只读读取与分片缓存接口（不写入世界数据库）：
+
+- `resolveActiveSnapshot(snapshotId?)`：按“显式参数 → 世界设置 `activeSnapshotId` → `registry.json`”解析目标冷快照
+- `getManifest(snapshotId?)` / `searchCatalog(filter?, options?)` / `getCatalogFacets(options?)` / `getCatalogEntry(uuid, options?)`
+- `readDocument(uuid, options?)`：按需拉取分片并经私有 `LruShardCache` 托管，返回隔离克隆文档与命中状态
+- `buildPreviewModel(uuid, options?)` / `openPreview(uuid, options?)`：打开独立于世界目录的 `ApplicationV2` 只读预览窗
+- `getCacheStats()` / `pruneCache()` / `clearCache()`：查看或主动清理运行期分片缓存

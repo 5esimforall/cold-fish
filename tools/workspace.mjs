@@ -28,6 +28,15 @@ export async function readModules() {
       throw new Error(`Missing module entry "${file}"`);
     }
   }
+  for (const file of manifest.styles ?? []) {
+    if (typeof file !== "string" || file.startsWith("/") || file.split("/").includes("..")) {
+      throw new Error(`Invalid module style path "${String(file)}"`);
+    }
+    const info = await stat(join(directory, file));
+    if (!info.isFile()) {
+      throw new Error(`Missing module style "${file}"`);
+    }
+  }
   for (const entry of manifest.languages ?? []) {
     const file = entry?.path;
     if (typeof file !== "string" || file.startsWith("/") || file.split("/").includes("..")) {

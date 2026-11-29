@@ -11,6 +11,9 @@
   "esmodules": [
     "scripts/main.mjs"
   ],
+  "styles": [
+    "styles/cold-fish.css"
+  ],
   "languages": [
     {
       "lang": "en",
