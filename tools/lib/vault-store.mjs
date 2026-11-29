@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { extractLiveCompendiumRefs, parseCompendiumUuid } from "../../module/scripts/domain/closure.mjs";
+import { extractCompactIndexMeta } from "../../module/scripts/domain/ecosystem.mjs";
 import {
   chooseShardBucketCount,
   isValidSnapshotId,
@@ -21,6 +22,7 @@ import { readCompendiumDocuments } from "./leveldb-reader.mjs";
  * @typedef {import('../../types/vault.d.ts').ColdPackSummary} ColdPackSummary
  * @typedef {import('../../types/vault.d.ts').ColdShardPayload} ColdShardPayload
  * @typedef {import('../../types/vault.d.ts').VaultManifest} VaultManifest
+ * @typedef {import('../../types/vault.d.ts').VaultPublicationRecord} VaultPublicationRecord
  * @typedef {import('../../types/vault.d.ts').VaultRegistry} VaultRegistry
  * @typedef {import('../../types/vault.d.ts').VaultRegistrySnapshotEntry} VaultRegistrySnapshotEntry
  * @typedef {import('../../types/vault.d.ts').VaultSnapshotInspectResult} VaultSnapshotInspectResult
@@ -264,6 +266,8 @@ export async function buildVaultSnapshot(options) {
   const depsMap = {};
   /** @type {ColdPackSummary[]} */
   const packSummaries = [];
+  /** @type {VaultPublicationRecord[]} */
+  const publications = [];
   /** @type {Record<string, string>} */
   const sourceDigests = {};
   /** @type {Map<string, ColdShardPayload>} */
@@ -273,6 +277,29 @@ export async function buildVaultSnapshot(options) {
   for (const modRec of selectedRecords) {
     const modDir = join(dataRoot, "modules", modRec.dirName);
     const modManifest = JSON.parse((await readFile(join(modDir, "module.json"), "utf8")).replace(/^\uFEFF/, ""));
+    const modTitle = String(modManifest.title ?? modRec.title ?? modRec.moduleId).trim() || modRec.moduleId;
+    const modSourceBooks = modManifest.flags?.dnd5e?.sourceBooks;
+    if (modSourceBooks && typeof modSourceBooks === "object" && !Array.isArray(modSourceBooks)) {
+      for (const [rawCode, rawInfo] of Object.entries(modSourceBooks)) {
+        const code = String(rawCode).trim();
+        if (!code) continue;
+        const pubTitle =
+          typeof rawInfo === "string"
+            ? rawInfo.trim()
+            : typeof rawInfo?.label === "string"
+              ? rawInfo.label.trim()
+              : typeof rawInfo?.title === "string"
+                ? rawInfo.title.trim()
+                : code;
+        publications.push({
+          code,
+          title: pubTitle || code,
+          moduleId: modRec.moduleId,
+          moduleTitle: modTitle,
+          kind: "third-party",
+        });
+      }
+    }
     const modPacks = Array.isArray(modManifest.packs) ? modManifest.packs : [];
     sourceDigests[modRec.moduleId] = await computeModuleSourceDigest(modDir, modPacks);
 
@@ -372,6 +399,7 @@ export async function buildVaultSnapshot(options) {
         }
         bucketEntries[uuid] = merged.document;
 
+        const compactMeta = extractCompactIndexMeta(merged.document, documentType);
         catalog.push({
           uuid,
           collection,
@@ -384,6 +412,7 @@ export async function buildVaultSnapshot(options) {
           img: pickDocumentImage(merged.document),
           shardPath,
           deps: intraDeps,
+          ...(compactMeta ? { meta: compactMeta } : {}),
         });
       }
 
@@ -399,12 +428,18 @@ export async function buildVaultSnapshot(options) {
         });
       }
 
+      const sourceBook =
+        typeof packDef.flags?.dnd5e?.sourceBook === "string" && packDef.flags.dnd5e.sourceBook.trim()
+          ? packDef.flags.dnd5e.sourceBook.trim()
+          : undefined;
       packSummaries.push({
         moduleId: modRec.moduleId,
+        moduleTitle: modTitle,
         packName: packDef.name,
         collection,
         documentType,
         label: String(packTrans?.label ?? packDef.label ?? packDef.name),
+        ...(sourceBook ? { sourceBook } : {}),
         entryCount: entries.length,
         shardFiles: packShardPaths,
         sourceBytes,
@@ -414,6 +449,7 @@ export async function buildVaultSnapshot(options) {
 
   catalog.sort((a, b) => a.uuid.localeCompare(b.uuid));
   packSummaries.sort((a, b) => a.collection.localeCompare(b.collection));
+  publications.sort((a, b) => a.code.localeCompare(b.code) || a.moduleId.localeCompare(b.moduleId));
 
   const contentHashBuilder = createHash("sha256");
   contentHashBuilder.update(JSON.stringify({ catalog, depsMap, sourceDigests }));
@@ -433,6 +469,7 @@ export async function buildVaultSnapshot(options) {
     tiers: [...tiers],
     includedModules: selectedRecords.map(r => r.moduleId),
     packs: packSummaries,
+    ...(publications.length > 0 ? { publications } : {}),
     totalEntries: catalog.length,
     translatedEntries,
     shardCount: shardFiles.size,

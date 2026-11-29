@@ -2,13 +2,33 @@ import type { AdmissionDecision } from "./admission.d.ts";
 
 export interface ColdPackSummary {
   moduleId: string;
+  moduleTitle?: string;
   packName: string;
   collection: string;
   documentType: string;
   label: string;
+  sourceBook?: string;
   entryCount: number;
   shardFiles: string[];
   sourceBytes: number;
+}
+
+export interface VaultPublicationRecord {
+  code: string;
+  title: string;
+  moduleId: string;
+  moduleTitle?: string;
+  kind?: "official" | "third-party" | "homebrew";
+}
+
+export interface TruesightPublicationInput {
+  id: string;
+  family: string;
+  familyLabel: string;
+  label: string;
+  title: string;
+  category: string;
+  aliases: string[];
 }
 
 export interface VaultManifest {
@@ -20,6 +40,7 @@ export interface VaultManifest {
   tiers: string[];
   includedModules: string[];
   packs: ColdPackSummary[];
+  publications?: VaultPublicationRecord[];
   totalEntries: number;
   translatedEntries: number;
   shardCount: number;
@@ -111,6 +132,52 @@ export interface VaultAuditReport {
   modules: ModuleAuditRecord[];
 }
 
+export interface ColdIndexEntryMeta {
+  subType?: string;
+  identifier?: string;
+  source?: {
+    book?: string;
+    custom?: string;
+    page?: string;
+    rules?: string;
+  };
+  level?: number;
+  school?: string;
+  itemType?: {
+    value?: string;
+    subtype?: string;
+    baseItem?: string;
+  };
+  rarity?: string;
+  magicalBonus?: number;
+  attunement?: string;
+  activationType?: string;
+  properties?: string[];
+  materials?: {
+    cost?: number;
+    consumed?: boolean;
+  };
+  classIdentifier?: string;
+  requirements?: string;
+  prerequisites?: {
+    level?: number;
+    items?: string[];
+  };
+  itemGrants?: Array<Record<string, unknown>>;
+  cr?: number | null;
+  creatureType?: string;
+  size?: string;
+  legendaryActions?: number;
+  compendiumSource?: string;
+  automation?: {
+    midi?: Record<string, unknown>;
+    dae?: Record<string, unknown>;
+    chris?: Record<string, unknown>;
+    cpr?: Record<string, unknown>;
+    gambits?: Record<string, unknown>;
+  };
+}
+
 export interface ColdIndexEntry {
   uuid: string;
   collection: string;
@@ -123,7 +190,31 @@ export interface ColdIndexEntry {
   img: string | null;
   shardPath: string;
   deps: string[];
-  meta?: Record<string, unknown>;
+  meta?: ColdIndexEntryMeta;
+}
+
+export interface ColdVaultSealedModule {
+  moduleId: string;
+  title: string;
+  packCount: number;
+  entryCount: number;
+  collections: string[];
+}
+
+export interface ColdVaultSealedState {
+  active: boolean;
+  snapshotId: string | null;
+  contentHash: string | null;
+  modules: ColdVaultSealedModule[];
+}
+
+export interface ColdEcosystemSyncSummary {
+  snapshotId: string | null;
+  canBrowse: boolean;
+  selectedPacks: string[];
+  quickInsertCount: number;
+  truesightRegistered: boolean;
+  publicationCount: number;
 }
 
 export interface ColdShardPayload {

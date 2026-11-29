@@ -931,3 +931,215 @@ test("resolveColdTargetUuid and ColdPreviewApp handle both 7-segment and 6-segme
     globalThis.DOMParser = prevDOMParser;
   }
 });
+
+test("ColdVaultBrowserApp renders draggable Catalog rows and manages Global Search opt-in packs", async () => {
+  const { FakeApplicationV2 } = createMockDomEnv();
+  const prevDoc = globalThis.document;
+  const prevFoundry = globalThis.foundry;
+  const prevHooks = globalThis.Hooks;
+  const prevGame = globalThis.game;
+  const prevQuickInsert = globalThis.QuickInsert;
+
+  globalThis.document = {
+    createElement: tag => new (new FakeApplicationV2().element.constructor)(tag),
+  };
+  globalThis.foundry = {
+    applications: {
+      api: { ApplicationV2: FakeApplicationV2 },
+    },
+  };
+  let nextHookId = 1;
+  const hookListeners = new Map();
+  globalThis.Hooks = {
+    on(name, fn) {
+      const id = nextHookId++;
+      if (!hookListeners.has(name)) hookListeners.set(name, new Map());
+      hookListeners.get(name).set(id, fn);
+      return id;
+    },
+    off(name, id) {
+      hookListeners.get(name)?.delete(id);
+    },
+    callAll(name, ...args) {
+      for (const fn of hookListeners.get(name)?.values() ?? []) fn(...args);
+    },
+  };
+  globalThis.QuickInsert = { hasIndex: true };
+  globalThis.game = {
+    modules: {
+      get: id => (id === "truesight" ? { active: true } : undefined),
+    },
+  };
+
+  let whitelist = [];
+  const notifications = [];
+  let userIsGM = true;
+
+  try {
+    const BrowserApp = createColdVaultBrowserAppClass({
+      resolveActiveSnapshot: async () => ({ storePath: "cold-fish", snapshotId: "snap-1" }),
+      getSettings: () => ({
+        vaultStorePath: "cold-fish",
+        activeSnapshotId: null,
+        cacheBudgetMb: 24,
+        cacheIdleMinutes: 10,
+        allowPlayerBrowse: true,
+      }),
+      listSnapshots: async () => ({ ok: true, storePath: "cold-fish", registry: null }),
+      activateSnapshot: async id => ({ snapshotId: id }),
+      getManifest: async snapId => ({
+        schemaVersion: 1,
+        snapshotId: snapId,
+        contentHash: "a".repeat(64),
+        builtAt: "2026-11-29T06:00:00.000Z",
+        createdAt: "2026-11-29T06:00:00.000Z",
+        tiers: ["tier1"],
+        includedModules: ["m1", "m2"],
+        packs: [
+          {
+            moduleId: "m1",
+            moduleTitle: "Module One",
+            packName: "items",
+            collection: "m1.items",
+            documentType: "Item",
+            label: "M1 Items",
+            entryCount: 10,
+            shardFiles: ["shards/m1.items/00.json"],
+            sourceBytes: 100,
+          },
+          {
+            moduleId: "m2",
+            moduleTitle: "Module Two",
+            packName: "actors",
+            collection: "m2.actors",
+            documentType: "Actor",
+            label: "M2 Actors",
+            entryCount: 5,
+            shardFiles: ["shards/m2.actors/00.json"],
+            sourceBytes: 100,
+          },
+        ],
+        totalEntries: 15,
+        translatedEntries: 0,
+        shardCount: 2,
+        indexPath: "index/catalog.json",
+        depsPath: "index/deps.json",
+        auditPath: "audit/admission.json",
+        sourceDigests: {},
+      }),
+      getCatalogFacets: async () => ({
+        modules: ["m1", "m2"],
+        collections: ["m1.items", "m2.actors"],
+        documentTypes: ["Item", "Actor"],
+      }),
+      searchCatalog: async () => ({
+        total: 1,
+        entries: [
+          {
+            uuid: "Compendium.m1.items.Item.it1",
+            collection: "m1.items",
+            moduleId: "m1",
+            packName: "items",
+            documentType: "Item",
+            id: "it1",
+            name: "Cold Sword",
+            originalName: null,
+            img: null,
+            shardPath: "shards/m1.items/00.json",
+            deps: [],
+          },
+        ],
+      }),
+      openPreview: async () => {},
+      thawEntry: async () => ({
+        snapshotId: "snap-1",
+        rootSourceUuid: "Compendium.m1.items.Item.it1",
+        rootWorldUuid: "Item.w1",
+        rootDocument: {},
+        documents: [],
+        createdCount: 1,
+        reusedCount: 0,
+        cyclePatchedCount: 0,
+        externalUuids: [],
+        missing: [],
+        warnings: [],
+      }),
+      findExistingWorldDocument: () => null,
+      collectThawedSourceUuids: () => new Set(),
+      getCacheStats: () => ({ ...DEFAULT_CACHE_STATS }),
+      pruneCache: () => 0,
+      clearShardCache: () => {},
+      getGlobalSearchPacks: () => [...whitelist],
+      setGlobalSearchPacks: async next => {
+        whitelist = [...next];
+        globalThis.Hooks.callAll("coldFishGlobalSearchChanged", { packs: [...whitelist] });
+        return [...whitelist];
+      },
+      getUser: () => ({ id: "u1", isGM: userIsGM }),
+      localize: key => key,
+      format: (key, data = {}) => `${key}:${JSON.stringify(data)}`,
+      notify: (level, msg) => notifications.push({ level, msg }),
+    });
+
+    const browser = new BrowserApp();
+    await browser.render(true);
+
+    // 1. Catalog row is draggable and emits coldFish dragData payload
+    const row = browser.element.querySelector(".cf-catalog-row");
+    assert.equal(row.getAttribute("draggable"), "true");
+    let transferred = null;
+    const dt = {
+      effectAllowed: "",
+      setData(type, payload) {
+        if (type === "text/plain") transferred = JSON.parse(payload);
+      },
+    };
+    await row.trigger("dragstart", { dataTransfer: dt });
+    assert.deepEqual(transferred, {
+      type: "Item",
+      uuid: "Compendium.m1.items.Item.it1",
+      coldFish: true,
+      snapshotId: "snap-1",
+    });
+
+    // 2. Manage tab edits global-search opt-in packs and clears all cleanly
+    await browser.setTab("manage");
+    const checkboxes = browser.element.querySelectorAll('[data-role="global-pack-checkbox"]');
+    assert.equal(checkboxes.length, 2);
+    checkboxes[0].checked = true;
+    await checkboxes[0].trigger("change");
+
+    const applyBtn = browser.element.querySelector('[data-action="apply-global-search"]');
+    await applyBtn.trigger("click");
+    assert.deepEqual(whitelist, ["m1.items"]);
+    assert.ok(notifications.at(-1)?.msg.includes("COLDFISH.Browser.GlobalSearch.UpdatedNotice"));
+
+    // Filter whitelist packs by query
+    const whitelistFilter = browser.element.querySelector('[data-role="whitelist-search"]');
+    whitelistFilter.value = "Module Two";
+    await whitelistFilter.trigger("input");
+    assert.equal(browser.element.querySelectorAll('[data-role="global-pack-checkbox"]').length, 1);
+
+    // Clear all empties saved setting
+    const clearBtn = browser.element.querySelector('[data-action="clear-global-search"]');
+    await clearBtn.trigger("click");
+    assert.deepEqual(whitelist, []);
+
+    await browser.close();
+
+    // 3. Non-GM sees read-only global search view
+    userIsGM = false;
+    whitelist = ["m1.items"];
+    const playerBrowser = new BrowserApp({ initialTab: "manage" });
+    await playerBrowser.render(true);
+    assert.equal(playerBrowser.element.querySelector('[data-action="apply-global-search"]'), null);
+    assert.ok(playerBrowser.element.textContent.includes("COLDFISH.Browser.GlobalSearch.GmOnlyNotice"));
+    await playerBrowser.close();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.foundry = prevFoundry;
+    globalThis.Hooks = prevHooks;
+    globalThis.game = prevGame;
+    globalThis.QuickInsert = prevQuickInsert;
+  }
+});

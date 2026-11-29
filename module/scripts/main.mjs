@@ -1,8 +1,10 @@
 // @ts-check
 
+import { parseGlobalSearchPacks, serializeGlobalSearchPacks } from "./domain/ecosystem.mjs";
 import { isSupportedThawDocumentType } from "./domain/thaw-prepare.mjs";
 import { DEFAULT_VAULT_STORE_PATH, isValidSnapshotId, normalizeVaultStorePath } from "./domain/vault-contract.mjs";
 import { createColdVaultBrowserAppClass } from "./runtime/browser-app.mjs";
+import { createEcosystemBridge } from "./runtime/ecosystem-bridge.mjs";
 import { createColdPreviewAppClass } from "./runtime/preview-app.mjs";
 import { createColdThawer } from "./runtime/thawer.mjs";
 import { createVaultClient } from "./runtime/vault-loader.mjs";
@@ -13,8 +15,10 @@ import { createVaultClient } from "./runtime/vault-loader.mjs";
 /** @typedef {import('../../types/vault.d.ts').ColdCatalogFilter} ColdCatalogFilter */
 /** @typedef {import('../../types/vault.d.ts').ColdCatalogSearchResult} ColdCatalogSearchResult */
 /** @typedef {import('../../types/vault.d.ts').ColdDocumentReadResult} ColdDocumentReadResult */
+/** @typedef {import('../../types/vault.d.ts').ColdEcosystemSyncSummary} ColdEcosystemSyncSummary */
 /** @typedef {import('../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry */
 /** @typedef {import('../../types/vault.d.ts').ColdPreviewModel} ColdPreviewModel */
+/** @typedef {import('../../types/vault.d.ts').ColdVaultSealedState} ColdVaultSealedState */
 /** @typedef {import('../../types/vault.d.ts').LruCacheStats} LruCacheStats */
 /** @typedef {import('../../types/vault.d.ts').ThawOptions} ThawOptions */
 /** @typedef {import('../../types/vault.d.ts').ThawPlan} ThawPlan */
@@ -201,8 +205,7 @@ function getNormalizedStorePath() {
  */
 function readGlobalSearchPacks() {
   const raw = readStringSetting(SETTING_GLOBAL_SEARCH_PACKS, "");
-  if (!raw) return [];
-  return [...new Set(raw.split(",").map(part => part.trim()).filter(Boolean))];
+  return parseGlobalSearchPacks(raw ?? "");
 }
 
 function reconfigureClientCache() {
@@ -344,7 +347,11 @@ export async function activateSnapshot(snapshotId) {
 export async function getManifest(snapshotId = null) {
   assertCanBrowse();
   const ctx = await requireSnapshotContext({ snapshotId });
-  return vaultClient.fetchManifest(ctx.storePath, ctx.snapshotId);
+  const manifest = await vaultClient.fetchManifest(ctx.storePath, ctx.snapshotId);
+  if (!snapshotId || snapshotId === ctx.snapshotId) {
+    ecosystemBridge.notifyManifestLoaded(manifest);
+  }
+  return manifest;
 }
 
 /**
@@ -448,6 +455,8 @@ export async function openPreview(uuid, options = {}) {
       findExistingWorldDocument: (sourceUuid, docType) =>
         coldThawer.findExistingWorldDocument(sourceUuid, docType),
       canThawDocumentType,
+      localize: key => localizeKey(key),
+      format: (key, data) => localizeKey(key, data),
     });
     previewAppInstance = new ColdPreviewApp();
   }
@@ -456,6 +465,68 @@ export async function openPreview(uuid, options = {}) {
     pushHistory: false,
   });
   return previewAppInstance;
+}
+
+const ecosystemBridge = createEcosystemBridge({
+  vaultClient,
+  resolveActiveSnapshot: () => resolveActiveSnapshot(),
+  canBrowse,
+  canThawDocumentType,
+  getGlobalSearchPacks: () => readGlobalSearchPacks(),
+  openPreview,
+  thawEntry,
+  findExistingWorldDocument: (sourceUuid, docType) =>
+    coldThawer.findExistingWorldDocument(sourceUuid, docType),
+  localize: (key, data) => localizeKey(key, data),
+});
+
+/**
+ * Synchronous getter for cached sealed-module metadata (consumed passively by Mod Manager).
+ * @returns {ColdVaultSealedState}
+ */
+export function getSealedModules() {
+  return ecosystemBridge.getSealedModules();
+}
+
+/**
+ * Load active snapshot manifest metadata (without catalog) and return sealed module stats.
+ * @param {{ snapshotId?: string | null, force?: boolean }} [options]
+ * @returns {Promise<ColdVaultSealedState>}
+ */
+export async function loadSealedModules(options = {}) {
+  return ecosystemBridge.loadSealedModules(options);
+}
+
+/**
+ * Return configured global search collection whitelist.
+ * @returns {string[]}
+ */
+export function getGlobalSearchPacks() {
+  return readGlobalSearchPacks();
+}
+
+/**
+ * Update the global-search cold pack whitelist and re-sync Quick Insert & Truesight. Restricted to GMs.
+ * @param {string[]} collections
+ * @returns {Promise<string[]>}
+ */
+export async function setGlobalSearchPacks(collections) {
+  if (!game.user?.isGM) {
+    throw new Error(localizeKey("COLDFISH.Browser.Error.GmOnly"));
+  }
+  const serialized = serializeGlobalSearchPacks(collections);
+  await game.settings?.set(MODULE_ID, SETTING_GLOBAL_SEARCH_PACKS, serialized);
+  await ecosystemBridge.syncEcosystem();
+  return readGlobalSearchPacks();
+}
+
+/**
+ * Synchronize opt-in global search integrations on demand.
+ * @param {{ snapshotId?: string | null }} [options]
+ * @returns {Promise<ColdEcosystemSyncSummary>}
+ */
+export async function syncEcosystem(options = {}) {
+  return ecosystemBridge.syncEcosystem(options);
 }
 
 /**
@@ -489,6 +560,9 @@ export async function openBrowser(options = {}) {
       getCacheStats: () => vaultClient.getCacheStats(),
       pruneCache,
       clearShardCache,
+      getGlobalSearchPacks,
+      setGlobalSearchPacks,
+      getEcosystemStatus: () => ecosystemBridge.getStatusSummary(),
     });
     browserAppInstance = new ColdVaultBrowserApp();
   }
@@ -581,6 +655,11 @@ export const api = {
   listSnapshots,
   activateSnapshot,
   openBrowser,
+  getSealedModules,
+  loadSealedModules,
+  getGlobalSearchPacks,
+  setGlobalSearchPacks,
+  syncEcosystem,
   getManifest,
   searchCatalog,
   getCatalogFacets,
@@ -595,10 +674,16 @@ export const api = {
 Hooks.once("init", () => {
   const onStoreOrSnapshotChange = () => {
     vaultClient.clearAllCaches();
+    ecosystemBridge.clearState();
     Hooks.callAll("coldFishSnapshotChanged", {
       snapshotId: readStringSetting(SETTING_ACTIVE_SNAPSHOT_ID, null),
       storePath: getNormalizedStorePath(),
     });
+    if (isReady) {
+      void ecosystemBridge.syncEcosystem().catch(err => {
+        console.warn(`${MODULE_ID} | Ecosystem sync after snapshot change failed`, err);
+      });
+    }
   };
 
   game.settings?.register(MODULE_ID, SETTING_VAULT_STORE_PATH, {
@@ -635,6 +720,11 @@ Hooks.once("init", () => {
         vaultClient.clearAllCaches();
       }
       globalThis.ui?.compendium?.render?.(false);
+      if (isReady) {
+        void ecosystemBridge.syncEcosystem().catch(err => {
+          console.warn(`${MODULE_ID} | Ecosystem sync after browse permission change failed`, err);
+        });
+      }
     },
   });
 
@@ -645,6 +735,14 @@ Hooks.once("init", () => {
     config: true,
     type: String,
     default: "",
+    onChange: () => {
+      if (isReady) {
+        void ecosystemBridge.syncEcosystem().catch(err => {
+          console.warn(`${MODULE_ID} | Ecosystem sync after whitelist change failed`, err);
+        });
+      }
+      Hooks.callAll("coldFishGlobalSearchChanged", { packs: readGlobalSearchPacks() });
+    },
   });
 
   game.settings?.register(MODULE_ID, SETTING_CACHE_BUDGET_MB, {
@@ -686,7 +784,17 @@ Hooks.once("init", () => {
 
 Hooks.once("ready", () => {
   isReady = true;
+  ecosystemBridge.installDropInterceptors();
+  if (canBrowse() && readGlobalSearchPacks().length > 0) {
+    void ecosystemBridge.syncEcosystem().catch(err => {
+      console.warn(`${MODULE_ID} | Initial ecosystem sync failed`, err);
+    });
+  }
   console.info(`${MODULE_ID} | ${game.i18n?.localize("COLDFISH.Status.Ready") ?? "Ready"}`);
+});
+
+Hooks.on("QuickInsert:IndexCompleted", qi => {
+  ecosystemBridge.onQuickInsertIndexCompleted(qi);
 });
 
 Hooks.on("renderCompendiumDirectory", (_app, html) => {

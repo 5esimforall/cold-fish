@@ -80,7 +80,16 @@ async function createFixtureDataRoot() {
       id: "t1-book",
       title: "Tier 1 Book",
       version: "1.0.0",
-      packs: [{ name: "items", label: "T1 Items", type: "Item", path: "packs/items" }],
+      flags: { dnd5e: { sourceBooks: { T1BK: "Tier One Tome" } } },
+      packs: [
+        {
+          name: "items",
+          label: "T1 Items",
+          type: "Item",
+          path: "packs/items",
+          flags: { dnd5e: { sourceBook: "T1BK" } },
+        },
+      ],
     }),
   );
   await writeFile(
@@ -94,7 +103,9 @@ async function createFixtureDataRoot() {
           type: "equipment",
           img: "modules/t1-book/moon.webp",
           system: {
-            identifier: "",
+            identifier: "moon-ring",
+            rarity: "uncommon",
+            source: { book: "T1BK", page: "9" },
             description: { value: "<p>Ref @UUID[Compendium.t1-book.items.Item.it2]{Star Gem}</p>" },
           },
         },
@@ -190,6 +201,23 @@ test("vault-store builds deterministic immutable snapshots, checks integrity, ac
     assert.deepEqual(m1.includedModules, ["t1-book", "t2-book"]);
     assert.equal(m1.totalEntries, 3);
     assert.equal(m1.translatedEntries, 1);
+    assert.equal(m1.packs.find(p => p.collection === "t1-book.items")?.moduleTitle, "Tier 1 Book");
+    assert.equal(m1.packs.find(p => p.collection === "t1-book.items")?.sourceBook, "T1BK");
+    assert.deepEqual(m1.publications, [
+      {
+        code: "T1BK",
+        title: "Tier One Tome",
+        moduleId: "t1-book",
+        moduleTitle: "Tier 1 Book",
+        kind: "third-party",
+      },
+    ]);
+    const builtCatalog = JSON.parse(await readFile(join(storeDir, "snap-1", m1.indexPath), "utf8"));
+    const moonEntry = builtCatalog.find(e => e.id === "it1");
+    assert.equal(moonEntry?.meta?.subType, "equipment");
+    assert.equal(moonEntry?.meta?.identifier, "moon-ring");
+    assert.equal(moonEntry?.meta?.rarity, "uncommon");
+    assert.equal(moonEntry?.meta?.source?.book, "T1BK");
 
     // Deterministic contentHash across repeated builds
     const m1Copy = await buildVaultSnapshot({

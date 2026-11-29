@@ -3,8 +3,10 @@ import type {
   ColdCatalogFilter,
   ColdCatalogSearchResult,
   ColdDocumentReadResult,
+  ColdEcosystemSyncSummary,
   ColdIndexEntry,
   ColdPreviewModel,
+  ColdVaultSealedState,
   LruCacheStats,
   ThawOptions,
   ThawPlan,
@@ -43,6 +45,11 @@ export interface ColdFishModuleApi {
   listSnapshots(): Promise<VaultRegistryFetchResult>;
   activateSnapshot(snapshotId: string | null): Promise<{ snapshotId: string | null }>;
   openBrowser(options?: { tab?: "catalog" | "manage" }): Promise<unknown>;
+  getSealedModules(): ColdVaultSealedState;
+  loadSealedModules(options?: { snapshotId?: string | null; force?: boolean }): Promise<ColdVaultSealedState>;
+  getGlobalSearchPacks(): string[];
+  setGlobalSearchPacks(collections: string[]): Promise<string[]>;
+  syncEcosystem(options?: { snapshotId?: string | null }): Promise<ColdEcosystemSyncSummary>;
   getManifest(snapshotId?: string | null): Promise<VaultManifest>;
   searchCatalog(
     filter?: ColdCatalogFilter,
@@ -121,11 +128,17 @@ declare global {
 
   interface FoundryDocumentClassLike {
     documentName?: string;
+    implementation?: FoundryDocumentClassLike;
     canUserCreate?(user: unknown): boolean;
     createDocuments(
       data: Record<string, unknown>[],
       context?: Record<string, unknown>,
     ): Promise<FoundryWorldDocumentLike[]>;
+    fromDropData?(
+      data: Record<string, unknown>,
+      options?: Record<string, unknown>,
+    ): Promise<unknown>;
+    new?(data?: Record<string, unknown>, context?: Record<string, unknown>): FoundryWorldDocumentLike;
   }
 
   interface FoundryWorldCollectionLike {
@@ -217,7 +230,11 @@ declare global {
     cards?: FoundryWorldCollectionLike;
     folders?: FoundryWorldCollectionLike;
     modules?: {
-      get(id: string): { id: string; version: string; active: boolean; api?: unknown } | undefined;
+      get(id: string): { id: string; title?: string; version: string; active: boolean; api?: unknown } | undefined;
+      [Symbol.iterator]?(): IterableIterator<{ id: string; title?: string; version: string; active: boolean; api?: unknown }>;
+    };
+    packs?: {
+      get?(id: string): unknown;
     };
     settings?: {
       register(namespace: string, key: string, data: Record<string, unknown>): void;
@@ -231,4 +248,19 @@ declare global {
       format(key: string, data?: Record<string, unknown>): string;
     };
   };
+
+  var CONFIG: Record<string, { documentClass?: FoundryDocumentClassLike } | undefined> | undefined;
+  var QuickInsert: {
+    hasIndex?: boolean;
+    searchLib?: {
+      index?: {
+        everything?: unknown[];
+        getSize?: () => number;
+      };
+      addItem?: (item: unknown) => void;
+      removeItem?: (uuid: string) => void;
+      replaceItem?: (item: unknown) => void;
+      search?: (text: string, filter?: ((result: unknown) => boolean) | null, max?: number) => unknown[];
+    };
+  } | undefined;
 }

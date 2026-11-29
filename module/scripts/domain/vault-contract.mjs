@@ -152,6 +152,22 @@ export function validateVaultManifest(raw) {
       throw new Error(`Invalid pack summary for "${pack.collection}"`);
     }
   }
+  if (raw.publications !== undefined) {
+    if (!Array.isArray(raw.publications)) {
+      throw new Error("Vault manifest publications must be an array");
+    }
+    for (let i = 0; i < raw.publications.length; i += 1) {
+      const pub = raw.publications[i];
+      if (!isPlainObject(pub)) {
+        throw new Error(`Vault manifest publication[${i}] must be an object`);
+      }
+      for (const reqKey of ["code", "title", "moduleId"]) {
+        if (typeof pub[reqKey] !== "string" || !pub[reqKey].trim()) {
+          throw new Error(`Vault manifest publication[${i}] missing non-empty "${reqKey}"`);
+        }
+      }
+    }
+  }
   for (const countKey of ["totalEntries", "translatedEntries", "shardCount"]) {
     if (!isNonNegativeInt(raw[countKey])) {
       throw new Error(`Vault manifest ${countKey} must be a non-negative integer`);

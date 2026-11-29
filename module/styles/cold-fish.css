@@ -707,3 +707,80 @@
   opacity: 0.76;
 }
 
+.cold-fish-browser-root .cf-catalog-row[data-draggable="true"] {
+  cursor: grab;
+}
+
+.cold-fish-browser-root .cf-catalog-row[data-draggable="true"]:hover {
+  border-color: rgba(96, 150, 210, 0.52);
+}
+
+.cold-fish-browser-root .cf-ecosystem-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.cold-fish-browser-root .cf-partner-row .cf-partner-online {
+  color: #8be09f;
+  background: rgba(45, 130, 75, 0.22);
+  border-color: rgba(75, 175, 110, 0.45);
+}
+
+.cold-fish-browser-root .cf-whitelist-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.cold-fish-browser-root .cf-whitelist-filter {
+  flex: 1 1 auto;
+}
+
+.cold-fish-browser-root .cf-whitelist-list {
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-right: 0.2rem;
+}
+
+.cold-fish-browser-root .cf-whitelist-group {
+  padding: 0.45rem 0.55rem;
+  border-radius: 5px;
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  background: rgba(128, 128, 128, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.cold-fish-browser-root .cf-whitelist-group-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: 0.88rem;
+}
+
+.cold-fish-browser-root .cf-whitelist-pack-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+
+.cold-fish-browser-root .cf-whitelist-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+.cold-fish-browser-root .cf-whitelist-pack-name {
+  flex: 1 1 auto;
+  min-width: 140px;
+}
+
