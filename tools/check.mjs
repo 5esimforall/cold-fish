@@ -3,8 +3,10 @@
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { syncShared } from "./sync-shared.mjs";
 import { files, readModules, root } from "./workspace.mjs";
 
+await syncShared({ check: true });
 const modules = await readModules();
 
 for (const { directory, manifest } of modules) {

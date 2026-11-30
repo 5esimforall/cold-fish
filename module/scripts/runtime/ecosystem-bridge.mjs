@@ -11,10 +11,17 @@ import {
   selectGlobalSearchPacks,
 } from "../domain/ecosystem.mjs";
 import { buildCanonicalUuidMap, isSupportedThawDocumentType, prepareThawDocumentData, SUPPORTED_THAW_DOCUMENT_TYPES } from "../domain/thaw-prepare.mjs";
+import { collectDocumentDropTargets, installDocumentDropInterceptor } from "../shared/drop-interceptor.mjs";
+import { createQuickInsertBridge } from "../shared/quick-insert-bridge.mjs";
+import { createTruesightPackBridge } from "../shared/truesight-pack-bridge.mjs";
 
 /**
  * @typedef {import('../../../types/foundry.d.ts').ColdDocumentClassLike} ColdDocumentClassLike
  * @typedef {import('../../../types/foundry.d.ts').QuickInsertApi} QuickInsertApi
+ * @typedef {import('../../../types/shared/virtual-bridge.d.ts').QuickInsertApiLike} QuickInsertApiLike
+ * @typedef {import('../../../types/shared/virtual-bridge.d.ts').TruesightCatalogApiLike} TruesightCatalogApiLike
+ * @typedef {import('../../../types/shared/virtual-bridge.d.ts').VirtualPackSpec} VirtualPackSpec
+ * @typedef {import('../../../types/shared/virtual-bridge.d.ts').VirtualSearchItemSpec} VirtualSearchItemSpec
  * @typedef {import('../../../types/vault.d.ts').ColdDocumentReadResult} ColdDocumentReadResult
  * @typedef {import('../../../types/vault.d.ts').ColdEcosystemSyncSummary} ColdEcosystemSyncSummary
  * @typedef {import('../../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry
@@ -27,7 +34,7 @@ import { buildCanonicalUuidMap, isSupportedThawDocumentType, prepareThawDocument
  */
 
 const PROVIDER_ID = "cold-fish";
-const WRAPPED_FROM_DROP = Symbol.for("coldFish.wrappedFromDropData");
+const DROP_SYMBOL_KEY = "coldFish.wrappedFromDropData";
 
 const EMPTY_SEALED_STATE = Object.freeze({
   active: false,
@@ -74,56 +81,6 @@ function defaultGetActiveModuleIds() {
 }
 
 /**
- * Resolve the Foundry global document class constructor for a supported document type.
- * @param {string} docType
- * @returns {unknown}
- */
-function getGlobalDocumentClass(docType) {
-  switch (docType) {
-    case "Item":
-      return typeof Item !== "undefined" ? Item : undefined;
-    case "Actor":
-      return typeof Actor !== "undefined" ? Actor : undefined;
-    case "JournalEntry":
-      return typeof JournalEntry !== "undefined" ? JournalEntry : undefined;
-    case "RollTable":
-      return typeof RollTable !== "undefined" ? RollTable : undefined;
-    case "Scene":
-      return typeof Scene !== "undefined" ? Scene : undefined;
-    case "Macro":
-      return typeof Macro !== "undefined" ? Macro : undefined;
-    case "Playlist":
-      return typeof Playlist !== "undefined" ? Playlist : undefined;
-    case "Cards":
-      return typeof Cards !== "undefined" ? Cards : undefined;
-    default:
-      return undefined;
-  }
-}
-
-/**
- * Collect distinct Foundry document constructors/classes that handle `fromDropData` for `docType`.
- * @param {string} docType
- * @returns {ColdDocumentClassLike[]}
- */
-function defaultGetDocumentDropTargets(docType) {
-  /** @type {Set<ColdDocumentClassLike>} */
-  const unique = new Set();
-  const cfg =
-    typeof CONFIG !== "undefined"
-      ? /** @type {Record<string, { documentClass?: ColdDocumentClassLike } | undefined>} */ (
-          /** @type {unknown} */ (CONFIG)
-        )
-      : undefined;
-  const cfgClass = cfg?.[docType]?.documentClass;
-  if (cfgClass) unique.add(cfgClass);
-  const rootGlobal = /** @type {ColdDocumentClassLike | undefined} */ (getGlobalDocumentClass(docType));
-  if (rootGlobal?.implementation) unique.add(rootGlobal.implementation);
-  if (rootGlobal) unique.add(rootGlobal);
-  return [...unique];
-}
-
-/**
  * Build a transient non-persisted Foundry document instance from a cold read result.
  * @param {ColdDocumentReadResult} readRes
  * @param {unknown} docCtor
@@ -142,40 +99,6 @@ function toTransientDocument(readRes, docCtor) {
     return new Ctor(prepared.data);
   }
   return prepared.data;
-}
-
-/**
- * Detect Quick Insert's `CompendiumSearchItem` class from an already-populated search index
- * without importing Quick Insert internals.
- * @param {any} searchLib
- * @returns {any}
- */
-function detectCompendiumSearchItemBase(searchLib) {
-  const rows = searchLib?.index?.everything;
-  if (!Array.isArray(rows) || rows.length === 0) return null;
-  for (const row of rows) {
-    const item = row && typeof row === "object" && "item" in row ? row.item : row;
-    if (!item || typeof item !== "object" || "coldFish" in item) continue;
-    const ctor = item.constructor;
-    if (!ctor || ctor === Object) continue;
-    if (ctor.name === "CompendiumSearchItem" || ("package" in item && "packageName" in item && "packageId" in item)) {
-      return ctor;
-    }
-  }
-  return null;
-}
-
-class FallbackSearchItemBase {
-  /** @param {Record<string, any>} data */
-  constructor(data) {
-    this.id = data.id;
-    this.uuid = data.uuid;
-    this.name = data.name;
-    this.documentType = data.documentType;
-    this.subType = data.subType;
-    this.img = data.img;
-    this.system = data.system;
-  }
 }
 
 /**
@@ -252,7 +175,7 @@ export function createEcosystemBridge(deps) {
     },
     getActiveModuleIds = defaultGetActiveModuleIds,
     hasLivePack = collection => Boolean(typeof game !== "undefined" && game?.packs?.get?.(collection)),
-    getDocumentDropTargets = defaultGetDocumentDropTargets,
+    getDocumentDropTargets = docType => /** @type {ColdDocumentClassLike[]} */ (collectDocumentDropTargets(docType)),
   } = deps;
 
   /** @type {ColdVaultSealedState} */
@@ -276,146 +199,91 @@ export function createEcosystemBridge(deps) {
     publicationCount: 0,
   };
 
-  /** @type {any} */
-  let lastSearchLib = null;
-  /** @type {Set<string>} */
-  const injectedQuickInsertUuids = new Set();
-
   /** @type {string} */
   let preparedDatasetKey = "";
   /** @type {string | null} */
   let preparedSnapshotId = null;
-  /** @type {ColdPackSummary[]} */
-  let preparedPacks = [];
   /** @type {TruesightPublicationInput[]} */
   let preparedPublications = [];
-  /** @type {Array<{ packSummary: ColdPackSummary, indexMap: Map<string, Record<string, any>>, entries: ColdIndexEntry[], quickItems: any[] }>} */
+  /** @type {Array<{ packSummary: ColdPackSummary, indexMap: Map<string, Record<string, any>>, entries: ColdIndexEntry[], quickSpecs: VirtualSearchItemSpec[] }>} */
   let preparedPackBuckets = [];
 
-  /** @type {any} */
-  let cachedColdItemClass = null;
-  /** @type {any} */
-  let cachedCompendiumBase = null;
+  const qiBridge = createQuickInsertBridge({
+    markerProp: "coldFish",
+    getQuickInsert: () => /** @type {QuickInsertApiLike | undefined} */ (getQuickInsert()),
+  });
+
+  const tsBridge = createTruesightPackBridge({
+    providerId: PROVIDER_ID,
+    getTruesightCatalog: () => /** @type {TruesightCatalogApiLike | undefined} */ (getTruesightCatalog()),
+  });
 
   /**
-   * Cache `ColdVaultSearchItem` constructor against the detected Quick Insert `CompendiumSearchItem` base
-   * so filters calling `isCompendiumEntity(item)` treat cold entries identically to native compendium items.
-   * @param {any} searchLib
+   * Build a Quick Insert `VirtualSearchItemSpec` for one cold vault entry.
+   * @param {ColdIndexEntry} entry
+   * @param {ColdPackSummary} packSummary
+   * @param {string} snapshotId
+   * @param {Record<string, any>} shaped
+   * @returns {VirtualSearchItemSpec}
    */
-  function resolveColdSearchItemClass(searchLib) {
-    const detectedBase = detectCompendiumSearchItemBase(searchLib);
-    if (cachedColdItemClass && cachedCompendiumBase === detectedBase) {
-      return cachedColdItemClass;
-    }
-
-    const BaseCtor = detectedBase ?? FallbackSearchItemBase;
-    cachedCompendiumBase = detectedBase;
-
-    cachedColdItemClass = class ColdVaultSearchItem extends BaseCtor {
-      /**
-       * @param {{
-       *   entry: ColdIndexEntry,
-       *   packSummary: ColdPackSummary,
-       *   snapshotId: string,
-       *   shaped: Record<string, any>,
-       * }} params
-       */
-      constructor({ entry, packSummary, snapshotId, shaped }) {
-        const packLabel = packSummary.label || entry.collection;
-        if (detectedBase) {
-          super(
-            {
-              collection: entry.collection,
-              title: packLabel,
-              metadata: {
-                id: entry.collection,
-                name: entry.packName,
-                label: packLabel,
-                type: entry.documentType,
-              },
-              folders: { get: () => null },
-            },
-            {
-              _id: entry.id,
-              name: entry.name,
-              img: entry.img ?? undefined,
-              type: shaped.type,
-              system: shaped.system,
-            },
-          );
-        } else {
-          super({
-            id: entry.id,
-            uuid: entry.uuid,
-            name: entry.name,
-            documentType: entry.documentType,
-            subType: shaped.type,
-            img: entry.img ?? undefined,
-            system: shaped.system,
-          });
-        }
-
-        this.id = entry.id;
-        this.uuid = entry.uuid;
-        this.name = entry.name || entry.id;
-        this.originalName = entry.originalName ?? null;
-        this.documentType = entry.documentType;
-        this.subType = shaped.type;
-        this.img = entry.img ?? undefined;
-        this.package = entry.collection;
-        this.packageId = entry.packName;
-        this.packageName = packLabel;
-        this.system = shaped.system;
-        if (shaped.flags) this.flags = shaped.flags;
-        if (shaped._stats) this._stats = shaped._stats;
-        this.coldFish = true;
-        this.snapshotId = snapshotId;
-        this._entry = entry;
-      }
-
-      get dragData() {
-        const existing = findExistingWorldDocument(this.uuid, this.documentType);
-        return buildColdDragData(this._entry, this.snapshotId, existing?.document);
-      }
-
-      get icon() {
-        return `<i class="${iconClassForDocType(this.documentType)} entity-icon"></i>`;
-      }
-
-      get journalLink() {
-        return `@UUID[${this.uuid}]{${this.name}}`;
-      }
-
-      get script() {
-        return `fromUuid("${this.uuid}")`;
-      }
-
-      get tagline() {
-        const tag = localize("COLDFISH.Ecosystem.ColdTag");
-        return tag && tag !== "COLDFISH.Ecosystem.ColdTag" ? `${this.packageName} · ${tag}` : this.packageName;
-      }
-
-      get tooltip() {
-        return `${this.subType ? `${this.subType} · ` : ""}${this.tagline}`;
-      }
-
-      async show() {
-        await openPreview(this.uuid, { snapshotId: this.snapshotId });
-      }
-
-      async get() {
-        const existing = findExistingWorldDocument(this.uuid, this.documentType);
-        if (existing?.document) return existing.document;
-        const resolved = await resolveActiveSnapshot();
-        const targetSnap = this.snapshotId || resolved.snapshotId;
-        if (!targetSnap) return null;
-        const readRes = await vaultClient.readDocument(resolved.storePath, targetSnap, this.uuid);
-        const dropTargets = getDocumentDropTargets(this.documentType);
-        return toTransientDocument(readRes, dropTargets[0]);
-      }
+  function buildColdSearchSpec(entry, packSummary, snapshotId, shaped) {
+    const packLabel = packSummary.label || entry.collection;
+    const itemName = entry.name || entry.id;
+    const resolveTagline = () => {
+      const tag = localize("COLDFISH.Ecosystem.ColdTag");
+      return tag && tag !== "COLDFISH.Ecosystem.ColdTag" ? `${packLabel} · ${tag}` : packLabel;
     };
 
-    return cachedColdItemClass;
+    return {
+      id: entry.id,
+      uuid: entry.uuid,
+      name: itemName,
+      originalName: entry.originalName ?? null,
+      documentType: entry.documentType,
+      subType: shaped.type,
+      img: entry.img ?? undefined,
+      collection: entry.collection,
+      packName: entry.packName,
+      packLabel,
+      system: shaped.system,
+      flags: shaped.flags,
+      _stats: shaped._stats,
+      revisionKey: `${snapshotId}|${itemName}|${entry.img ?? ""}|${packLabel}`,
+      extraProps: {
+        snapshotId,
+        _entry: entry,
+      },
+      getDragData() {
+        const existing = findExistingWorldDocument(entry.uuid, entry.documentType);
+        return buildColdDragData(entry, snapshotId, existing?.document);
+      },
+      getIcon() {
+        return `<i class="${iconClassForDocType(entry.documentType)} entity-icon"></i>`;
+      },
+      getJournalLink() {
+        return `@UUID[${entry.uuid}]{${itemName}}`;
+      },
+      getScript() {
+        return `fromUuid("${entry.uuid}")`;
+      },
+      getTagline: resolveTagline,
+      getTooltip() {
+        return `${shaped.type ? `${shaped.type} · ` : ""}${resolveTagline()}`;
+      },
+      async show() {
+        await openPreview(entry.uuid, { snapshotId });
+      },
+      async get() {
+        const existing = findExistingWorldDocument(entry.uuid, entry.documentType);
+        if (existing?.document) return existing.document;
+        const resolved = await resolveActiveSnapshot();
+        const targetSnap = snapshotId || resolved.snapshotId;
+        if (!targetSnap) return null;
+        const readRes = await vaultClient.readDocument(resolved.storePath, targetSnap, entry.uuid);
+        const dropTargets = getDocumentDropTargets(entry.documentType);
+        return toTransientDocument(readRes, dropTargets[0]);
+      },
+    };
   }
 
   /**
@@ -515,62 +383,22 @@ export function createEcosystemBridge(deps) {
    * @returns {number}
    */
   function applyQuickInsertSync(qiOverride) {
-    const qi = qiOverride ?? getQuickInsert();
-    const searchLib = qi?.searchLib;
-    if (!searchLib || typeof searchLib.addItem !== "function" || typeof searchLib.removeItem !== "function") {
-      return 0;
-    }
-
-    if (lastSearchLib !== searchLib) {
-      lastSearchLib = searchLib;
-      injectedQuickInsertUuids.clear();
-      cachedColdItemClass = null;
-      cachedCompendiumBase = null;
-    }
-
     const browseAllowed = Boolean(canBrowse());
-    const allowlist = parseGlobalSearchPacks(getGlobalSearchPacks());
-    const allowSet = new Set(allowlist);
+    const allowSet = new Set(parseGlobalSearchPacks(getGlobalSearchPacks()));
 
-    /** @type {any[]} */
-    const desiredItems = [];
+    /** @type {VirtualSearchItemSpec[]} */
+    const desiredSpecs = [];
     if (browseAllowed && allowSet.size > 0 && preparedPackBuckets.length > 0) {
-      const ColdSearchItem = resolveColdSearchItemClass(searchLib);
       for (const bucket of preparedPackBuckets) {
         if (!allowSet.has(bucket.packSummary.collection)) continue;
-        if (!bucket.quickItems || bucket.quickItems.length !== bucket.entries.length || bucket.quickItems[0]?.constructor !== ColdSearchItem) {
-          bucket.quickItems = bucket.entries.map(entry => {
-            const shaped = bucket.indexMap.get(entry.id) ?? reconstructIndexDocumentShape(entry);
-            return new ColdSearchItem({
-              entry,
-              packSummary: bucket.packSummary,
-              snapshotId: preparedSnapshotId ?? "",
-              shaped,
-            });
-          });
-        }
-        desiredItems.push(...bucket.quickItems);
+        desiredSpecs.push(...bucket.quickSpecs);
       }
     }
 
-    /** @type {Set<string>} */
-    const desiredUuids = new Set(desiredItems.map(item => item.uuid));
-
-    for (const existingUuid of [...injectedQuickInsertUuids]) {
-      if (!desiredUuids.has(existingUuid)) {
-        searchLib.removeItem(existingUuid);
-        injectedQuickInsertUuids.delete(existingUuid);
-      }
-    }
-
-    for (const item of desiredItems) {
-      if (!injectedQuickInsertUuids.has(item.uuid)) {
-        searchLib.addItem(item);
-        injectedQuickInsertUuids.add(item.uuid);
-      }
-    }
-
-    return injectedQuickInsertUuids.size;
+    return qiBridge.syncSpecs(
+      desiredSpecs,
+      /** @type {QuickInsertApiLike | undefined} */ (qiOverride),
+    );
   }
 
   /**
@@ -579,37 +407,24 @@ export function createEcosystemBridge(deps) {
    * @returns {{ registered: boolean, publicationCount: number }}
    */
   function applyTruesightSync() {
-    const tsCatalog = getTruesightCatalog();
-    if (!tsCatalog || typeof tsCatalog.registerPackProvider !== "function") {
-      return { registered: false, publicationCount: 0 };
-    }
-
     const browseAllowed = Boolean(canBrowse());
     const allowlist = parseGlobalSearchPacks(getGlobalSearchPacks());
+    const enabled = browseAllowed && allowlist.length > 0 && preparedPackBuckets.length > 0;
 
-    if (!browseAllowed || allowlist.length === 0 || preparedPackBuckets.length === 0) {
-      tsCatalog.unregisterPackProvider?.(PROVIDER_ID);
-      tsCatalog.unregisterPublications?.(PROVIDER_ID);
-      return { registered: false, publicationCount: 0 };
+    if (!enabled) {
+      return tsBridge.sync({ enabled: false, packs: [], publications: [] });
     }
 
-    if (preparedPublications.length > 0 && typeof tsCatalog.registerPublications === "function") {
-      tsCatalog.registerPublications(PROVIDER_ID, preparedPublications);
-    } else {
-      tsCatalog.unregisterPublications?.(PROVIDER_ID);
-    }
-
-    const virtualPacks = preparedPackBuckets.map(({ packSummary, indexMap, entries }) => {
+    /** @type {VirtualPackSpec[]} */
+    const packs = preparedPackBuckets.map(({ packSummary, indexMap, entries }) => {
       const packTitle = packSummary.label || packSummary.collection;
       const sourceBook = resolveVirtualPackSourceBook(packSummary);
       const metaFlags = { dnd5e: { sourceBook } };
       return {
         collection: packSummary.collection,
-        get visible() {
-          return Boolean(canBrowse());
-        },
         documentName: packSummary.documentType,
         title: packTitle,
+        isVisible: () => Boolean(canBrowse()),
         metadata: {
           id: packSummary.collection,
           name: packSummary.packName,
@@ -620,10 +435,7 @@ export function createEcosystemBridge(deps) {
           flags: metaFlags,
         },
         index: indexMap,
-        async getIndex() {
-          return indexMap;
-        },
-        async getDocument(/** @type {string} */ docId) {
+        async getDocument(docId) {
           const entry = entries.find(e => e.id === docId);
           if (!entry) return null;
           return findExistingWorldDocument(entry.uuid, entry.documentType)?.document ?? null;
@@ -631,18 +443,16 @@ export function createEcosystemBridge(deps) {
       };
     });
 
-    const packMap = new Map(virtualPacks.map(pack => [pack.collection, pack]));
-    tsCatalog.registerPackProvider(PROVIDER_ID, packMap);
-    return {
-      registered: true,
-      publicationCount: preparedPublications.length,
-    };
+    return tsBridge.sync({
+      enabled: true,
+      packs,
+      publications: preparedPublications,
+    });
   }
 
   function resetPreparedData() {
     preparedDatasetKey = "";
     preparedSnapshotId = null;
-    preparedPacks = [];
     preparedPublications = [];
     preparedPackBuckets = [];
   }
@@ -657,8 +467,8 @@ export function createEcosystemBridge(deps) {
     sealedState = { ...EMPTY_SEALED_STATE, modules: [] };
     knownColdCollections.clear();
     resetPreparedData();
-    applyQuickInsertSync();
-    applyTruesightSync();
+    qiBridge.clear();
+    tsBridge.clear();
   }
 
   /**
@@ -763,20 +573,23 @@ export function createEcosystemBridge(deps) {
 
         preparedDatasetKey = nextKey;
         preparedSnapshotId = snapshotId;
-        preparedPacks = selectedPacks;
         preparedPublications = buildTruesightPublicationInputs(manifest, selectedPacks, { localize });
         preparedPackBuckets = selectedPacks.map(packSummary => {
           const entries = byCollection.get(packSummary.collection) ?? [];
           /** @type {Map<string, Record<string, any>>} */
           const indexMap = new Map();
+          /** @type {VirtualSearchItemSpec[]} */
+          const quickSpecs = [];
           for (const entry of entries) {
-            indexMap.set(entry.id, reconstructIndexDocumentShape(entry));
+            const shaped = reconstructIndexDocumentShape(entry);
+            indexMap.set(entry.id, shaped);
+            quickSpecs.push(buildColdSearchSpec(entry, packSummary, snapshotId, shaped));
           }
           return {
             packSummary,
             entries,
             indexMap,
-            quickItems: [],
+            quickSpecs,
           };
         });
       }
@@ -820,13 +633,12 @@ export function createEcosystemBridge(deps) {
    * @returns {number}
    */
   function onQuickInsertIndexCompleted(qiOverride) {
-    const qi = qiOverride ?? getQuickInsert();
     const allowlist = parseGlobalSearchPacks(getGlobalSearchPacks());
     if (!canBrowse() || allowlist.length === 0) {
       return 0;
     }
-    if (preparedPackBuckets.length > 0) {
-      const injected = applyQuickInsertSync(qi);
+    if (preparedPackBuckets.length > 0 && qiBridge.hasPreparedSpecs()) {
+      const injected = qiBridge.reapply(/** @type {QuickInsertApiLike | undefined} */ (qiOverride));
       lastSummary = { ...lastSummary, quickInsertCount: injected };
       return injected;
     }
@@ -842,85 +654,68 @@ export function createEcosystemBridge(deps) {
    * @returns {number} Number of newly wrapped document classes/targets
    */
   function installDropInterceptors() {
-    let wrappedCount = 0;
+    return installDocumentDropInterceptor({
+      symbolKey: DROP_SYMBOL_KEY,
+      documentTypes: SUPPORTED_THAW_DOCUMENT_TYPES,
+      getTargets: getDocumentDropTargets,
+      match(data) {
+        const cold = isColdDropPayload(data, knownColdCollections);
+        if (!cold || hasLivePack(cold.collection)) return null;
+        return cold;
+      },
+      async handle({ docType, matched: cold, DocumentClass }) {
+        if (!canBrowse()) {
+          notify("warn", localize("COLDFISH.Browser.Error.PlayerDisabled"));
+          return null;
+        }
 
-    for (const docType of SUPPORTED_THAW_DOCUMENT_TYPES) {
-      const targets = getDocumentDropTargets(docType);
-      for (const targetCls of targets) {
-        if (!targetCls || typeof targetCls.fromDropData !== "function") continue;
-        if (/** @type {any} */ (targetCls.fromDropData)[WRAPPED_FROM_DROP]) continue;
+        const targetDocType = cold.docType ?? docType;
+        if (!isSupportedThawDocumentType(targetDocType)) {
+          notify(
+            "warn",
+            localize("COLDFISH.Thaw.UnsupportedReason", { type: targetDocType }),
+          );
+          return null;
+        }
 
-        const originalFromDropData = targetCls.fromDropData;
-        /**
-         * @this {ColdDocumentClassLike}
-         * @param {Record<string, unknown>} data
-         * @param {Record<string, unknown>} [options]
-         */
-        const wrappedFromDropData = async function coldFishFromDropData(data, options) {
-          const cold = isColdDropPayload(data, knownColdCollections);
-          if (!cold || hasLivePack(cold.collection)) {
-            return originalFromDropData.call(this, data, options);
+        const existing = findExistingWorldDocument(cold.uuid, targetDocType);
+        if (existing?.document) {
+          return existing.document;
+        }
+
+        try {
+          if (canThawDocumentType(targetDocType)) {
+            const res = await thawEntry(cold.uuid, {
+              snapshotId: cold.snapshotId,
+              openSheet: false,
+            });
+            return res.rootDocument ?? null;
           }
 
-          if (!canBrowse()) {
-            notify("warn", localize("COLDFISH.Browser.Error.PlayerDisabled"));
-            return null;
-          }
-
-          const targetDocType = cold.docType ?? docType;
-          if (!isSupportedThawDocumentType(targetDocType)) {
-            notify(
-              "warn",
-              localize("COLDFISH.Thaw.UnsupportedReason", { type: targetDocType }),
-            );
-            return null;
-          }
-
-          const existing = findExistingWorldDocument(cold.uuid, targetDocType);
-          if (existing?.document) {
-            return existing.document;
-          }
-
-          try {
-            if (canThawDocumentType(targetDocType)) {
-              const res = await thawEntry(cold.uuid, {
-                snapshotId: cold.snapshotId,
-                openSheet: false,
-              });
-              return res.rootDocument ?? null;
+          // Player fallback: allow dropping standalone Item entries onto owned Character Sheets
+          // without requiring world-level ITEM_CREATE permission.
+          if (targetDocType === "Item") {
+            const ctx = await resolveActiveSnapshot();
+            const targetSnap = cold.snapshotId || ctx.snapshotId;
+            if (!targetSnap) {
+              throw new Error(localize("COLDFISH.Error.NoActiveSnapshot"));
             }
-
-            // Player fallback: allow dropping standalone Item entries onto owned Character Sheets
-            // without requiring world-level ITEM_CREATE permission.
-            if (targetDocType === "Item") {
-              const ctx = await resolveActiveSnapshot();
-              const targetSnap = cold.snapshotId || ctx.snapshotId;
-              if (!targetSnap) {
-                throw new Error(localize("COLDFISH.Error.NoActiveSnapshot"));
-              }
-              const readRes = await vaultClient.readDocument(ctx.storePath, targetSnap, cold.uuid);
-              if ((readRes.entry.deps?.length ?? 0) === 0 && typeof this === "function") {
-                return toTransientDocument(readRes, this);
-              }
+            const readRes = await vaultClient.readDocument(ctx.storePath, targetSnap, cold.uuid);
+            if ((readRes.entry.deps?.length ?? 0) === 0 && typeof DocumentClass === "function") {
+              return toTransientDocument(readRes, DocumentClass);
             }
-
-            notify("warn", localize("COLDFISH.Thaw.Error.PermissionDenied"));
-            return null;
-          } catch (error) {
-            const msg = error instanceof Error ? error.message : String(error);
-            console.error(`${PROVIDER_ID} | Failed to thaw dropped cold entry "${cold.uuid}"`, error);
-            notify("error", msg);
-            return null;
           }
-        };
 
-        /** @type {any} */ (wrappedFromDropData)[WRAPPED_FROM_DROP] = true;
-        targetCls.fromDropData = wrappedFromDropData;
-        wrappedCount += 1;
-      }
-    }
-
-    return wrappedCount;
+          notify("warn", localize("COLDFISH.Thaw.Error.PermissionDenied"));
+          return null;
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          console.error(`${PROVIDER_ID} | Failed to thaw dropped cold entry "${cold.uuid}"`, error);
+          notify("error", msg);
+          return null;
+        }
+      },
+    });
   }
 
   return {
