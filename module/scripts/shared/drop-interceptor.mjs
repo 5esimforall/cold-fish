@@ -1,12 +1,12 @@
-// Generated from fvtt-virtual-bridge/src/drop-interceptor.mjs. Edit the source, then run pnpm run sync:shared.
+// Generated from bifrost/src/drop-interceptor.mjs. Edit the source, then run pnpm run sync:shared.
 // @ts-check
 
 /**
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').DropTargetClassLike} DropTargetClassLike
+ * @typedef {import('../../../types/shared/bifrost.d.ts').DropTargetClassLike} DropTargetClassLike
  */
 /**
  * @template TMatch
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').DropInterceptorOptions<TMatch>} DropInterceptorOptions
+ * @typedef {import('../../../types/shared/bifrost.d.ts').DropInterceptorOptions<TMatch>} DropInterceptorOptions
  */
 
 /**
@@ -87,7 +87,7 @@ export function installDocumentDropInterceptor(options) {
        * @param {Record<string, unknown>} data
        * @param {Record<string, unknown>} [dropOptions]
        */
-      const wrappedFromDropData = async function virtualBridgeFromDropData(data, dropOptions) {
+      const wrappedFromDropData = async function bifrostFromDropData(data, dropOptions) {
         const matched = match(data, docType, this);
         if (!matched) {
           return originalFromDropData.call(this, data, dropOptions);

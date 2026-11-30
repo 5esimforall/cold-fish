@@ -1,4 +1,4 @@
-// Generated from fvtt-virtual-bridge/types/bridge.d.ts. Edit the source, then run pnpm run sync:shared.
+// Generated from bifrost/types/bifrost.d.ts. Edit the source, then run pnpm run sync:shared.
 export interface LruCacheOptions {
   maxEntries: number;
   maxBytes: number;

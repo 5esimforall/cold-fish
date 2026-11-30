@@ -1,14 +1,14 @@
-// Generated from fvtt-virtual-bridge/src/lru-cache.mjs. Edit the source, then run pnpm run sync:shared.
+// Generated from bifrost/src/lru-cache.mjs. Edit the source, then run pnpm run sync:shared.
 // @ts-check
 
 /**
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').LruCacheOptions} LruCacheOptions
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').LruCacheStats} LruCacheStats
+ * @typedef {import('../../../types/shared/bifrost.d.ts').LruCacheOptions} LruCacheOptions
+ * @typedef {import('../../../types/shared/bifrost.d.ts').LruCacheStats} LruCacheStats
  */
 
 /**
  * @template T
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').LruShardCache<T>} LruShardCache
+ * @typedef {import('../../../types/shared/bifrost.d.ts').LruShardCache<T>} LruShardCache
  */
 
 /**

@@ -18,10 +18,10 @@ import { createTruesightPackBridge } from "../shared/truesight-pack-bridge.mjs";
 /**
  * @typedef {import('../../../types/foundry.d.ts').ColdDocumentClassLike} ColdDocumentClassLike
  * @typedef {import('../../../types/foundry.d.ts').QuickInsertApi} QuickInsertApi
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').QuickInsertApiLike} QuickInsertApiLike
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').TruesightCatalogApiLike} TruesightCatalogApiLike
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').VirtualPackSpec} VirtualPackSpec
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').VirtualSearchItemSpec} VirtualSearchItemSpec
+ * @typedef {import('../../../types/shared/bifrost.d.ts').QuickInsertApiLike} QuickInsertApiLike
+ * @typedef {import('../../../types/shared/bifrost.d.ts').TruesightCatalogApiLike} TruesightCatalogApiLike
+ * @typedef {import('../../../types/shared/bifrost.d.ts').VirtualPackSpec} VirtualPackSpec
+ * @typedef {import('../../../types/shared/bifrost.d.ts').VirtualSearchItemSpec} VirtualSearchItemSpec
  * @typedef {import('../../../types/vault.d.ts').ColdDocumentReadResult} ColdDocumentReadResult
  * @typedef {import('../../../types/vault.d.ts').ColdEcosystemSyncSummary} ColdEcosystemSyncSummary
  * @typedef {import('../../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry

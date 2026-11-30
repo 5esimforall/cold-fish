@@ -1,14 +1,14 @@
-// Generated from fvtt-virtual-bridge/src/truesight-pack-bridge.mjs. Edit the source, then run pnpm run sync:shared.
+// Generated from bifrost/src/truesight-pack-bridge.mjs. Edit the source, then run pnpm run sync:shared.
 // @ts-check
 
 /**
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').TruesightCatalogApiLike} TruesightCatalogApiLike
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').TruesightPackBridge} TruesightPackBridge
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').TruesightPackBridgeOptions} TruesightPackBridgeOptions
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').TruesightPublicationInputLike} TruesightPublicationInputLike
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').TruesightSyncResult} TruesightSyncResult
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').VirtualPackLike} VirtualPackLike
- * @typedef {import('../../../types/shared/virtual-bridge.d.ts').VirtualPackSpec} VirtualPackSpec
+ * @typedef {import('../../../types/shared/bifrost.d.ts').TruesightCatalogApiLike} TruesightCatalogApiLike
+ * @typedef {import('../../../types/shared/bifrost.d.ts').TruesightPackBridge} TruesightPackBridge
+ * @typedef {import('../../../types/shared/bifrost.d.ts').TruesightPackBridgeOptions} TruesightPackBridgeOptions
+ * @typedef {import('../../../types/shared/bifrost.d.ts').TruesightPublicationInputLike} TruesightPublicationInputLike
+ * @typedef {import('../../../types/shared/bifrost.d.ts').TruesightSyncResult} TruesightSyncResult
+ * @typedef {import('../../../types/shared/bifrost.d.ts').VirtualPackLike} VirtualPackLike
+ * @typedef {import('../../../types/shared/bifrost.d.ts').VirtualPackSpec} VirtualPackSpec
  */
 
 /**

@@ -5,10 +5,10 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { root } from "./workspace.mjs";
 
-const sharedRepoRoot = resolve(root, "../fvtt-virtual-bridge");
+const sharedRepoRoot = resolve(root, "../bifrost");
 
 /**
- * Sync shared bridge modules from sibling `fvtt-virtual-bridge` into `cold-fish`,
+ * Sync shared bridge modules from sibling `bifrost` into `cold-fish`,
  * or verify parity when `check` is true. Skips cleanly in standalone checkouts.
  * @param {{ check?: boolean }} [options]
  */
@@ -19,8 +19,8 @@ export async function syncShared({ check = false } = {}) {
   } catch {
     return { skipped: true, updated: [], checked: [] };
   }
-  const { syncVirtualBridge } = await import(pathToFileURL(syncScript).href);
-  const res = await syncVirtualBridge({
+  const { syncBifrost } = await import(pathToFileURL(syncScript).href);
+  const res = await syncBifrost({
     sourceRoot: sharedRepoRoot,
     consumerRoot: root,
     check,
@@ -32,12 +32,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const check = process.argv.includes("--check");
   const result = await syncShared({ check });
   if (result.skipped) {
-    console.log("Skipped shared sync: sibling fvtt-virtual-bridge not found");
+    console.log("Skipped shared sync: sibling bifrost not found");
   } else if (check) {
-    console.log(`Verified ${result.checked.length} shared virtual-bridge files in cold-fish`);
+    console.log(`Verified ${result.checked.length} shared bifrost files in cold-fish`);
   } else {
     console.log(
-      `Synced ${result.checked.length} shared virtual-bridge files (${result.updated.length} updated) in cold-fish`,
+      `Synced ${result.checked.length} shared bifrost files (${result.updated.length} updated) in cold-fish`,
     );
   }
 }
