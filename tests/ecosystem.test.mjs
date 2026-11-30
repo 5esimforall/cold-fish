@@ -540,7 +540,9 @@ test("runtime ecosystem bridge enforces zero-overhead startup, Quick Insert/True
   assert.equal(registeredProvider.provider instanceof Map, true);
   assert.equal(registeredProvider.provider.size, 2);
   assert.equal(registeredProvider.provider.get("frost-book.spells").visible, true);
+  assert.equal(registeredProvider.provider.get("frost-book.spells").metadata.flags.truesight.delivery, "cold");
   assert.equal(registeredProvider.provider.get("frost-book.monsters").metadata.flags.dnd5e.sourceBook, "frost-book");
+  assert.equal(registeredProvider.provider.get("frost-book.monsters").metadata.flags.truesight.delivery, "cold");
   assert.equal(registeredPubs.pubs.find(p => p.label === "FROST2026")?.id, "cold-fish:frost-book:frost2026");
   assert.equal(registeredPubs.pubs.find(p => p.id === "cold-fish:frost-book")?.label, "Frost Book");
 

@@ -425,6 +425,7 @@ export function createEcosystemBridge(deps) {
         documentName: packSummary.documentType,
         title: packTitle,
         isVisible: () => Boolean(canBrowse()),
+        delivery: "cold",
         metadata: {
           id: packSummary.collection,
           name: packSummary.packName,

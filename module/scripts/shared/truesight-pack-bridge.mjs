@@ -31,6 +31,25 @@ function defaultGetTruesightCatalog() {
  * @returns {VirtualPackLike}
  */
 function toVirtualPackLike(spec) {
+  const delivery = spec.delivery === "cold" || spec.delivery === "fallback" ? spec.delivery : undefined;
+  let metadata = spec.metadata;
+  if (delivery && metadata && typeof metadata === "object") {
+    const existingFlags = metadata.flags && typeof metadata.flags === "object" ? metadata.flags : undefined;
+    const existingTs = existingFlags?.truesight && typeof existingFlags.truesight === "object"
+      ? existingFlags.truesight
+      : undefined;
+    metadata = {
+      ...metadata,
+      flags: {
+        ...existingFlags,
+        truesight: {
+          ...existingTs,
+          delivery,
+        },
+      },
+    };
+  }
+
   return {
     collection: spec.collection,
     get visible() {
@@ -38,7 +57,7 @@ function toVirtualPackLike(spec) {
     },
     documentName: spec.documentName,
     title: spec.title,
-    metadata: spec.metadata,
+    metadata,
     index: spec.index,
     async getIndex() {
       return spec.index;
