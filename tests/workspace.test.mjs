@@ -116,6 +116,8 @@ test("main entrypoint registers settings, exposes M2 apiVersion 1 methods, and r
       "listSnapshots",
       "activateSnapshot",
       "openBrowser",
+      "inspectSealedSourceModules",
+      "disableSealedSourceModules",
     ]) {
       assert.equal(typeof modRecord.api[fnName], "function", `Expected api.${fnName} function`);
     }
@@ -173,5 +175,216 @@ test("main entrypoint registers settings, exposes M2 apiVersion 1 methods, and r
     globalThis.Hooks = prevHooks;
     globalThis.game = prevGame;
     globalThis.fetch = prevFetch;
+  }
+});
+
+test("disableSealedSourceModules delegates to Mod Manager when active and falls back safely when inactive", async () => {
+  const hooks = new Map();
+  const modManagerCalls = [];
+  const socketEmits = [];
+  let reloadCalls = 0;
+  let modManagerActive = true;
+  let userIsGM = true;
+  let dialogResult = false;
+  const confirmCalls = [];
+
+  const sealedManifest = {
+    schemaVersion: 1,
+    snapshotId: "snap-offload",
+    contentHash: "c".repeat(64),
+    builtAt: "2026-11-29T06:00:00.000Z",
+    createdAt: "2026-11-29T06:00:00.000Z",
+    tiers: ["tier1"],
+    includedModules: ["sealed-safe", "sealed-protected"],
+    packs: [
+      {
+        moduleId: "sealed-safe",
+        moduleTitle: "Sealed Safe",
+        packName: "items",
+        collection: "sealed-safe.items",
+        documentType: "Item",
+        label: "Items",
+        entryCount: 12,
+        shardFiles: ["shards/sealed-safe.items/00.json"],
+        sourceBytes: 100,
+      },
+      {
+        moduleId: "sealed-protected",
+        moduleTitle: "Sealed Protected",
+        packName: "actors",
+        collection: "sealed-protected.actors",
+        documentType: "Actor",
+        label: "Actors",
+        entryCount: 4,
+        shardFiles: ["shards/sealed-protected.actors/00.json"],
+        sourceBytes: 80,
+      },
+    ],
+    totalEntries: 16,
+    translatedEntries: 0,
+    shardCount: 2,
+    indexPath: "index/catalog.json",
+    depsPath: "index/deps.json",
+    auditPath: "audit/admission.json",
+    sourceDigests: {},
+  };
+
+  let moduleConfig = {
+    "cold-fish": true,
+    "mod-manager": true,
+    "sealed-safe": true,
+    "sealed-protected": true,
+    "hot-keep": true,
+  };
+  const modulesMap = new Map([
+    ["cold-fish", { id: "cold-fish", title: "Cold Fish", active: true, relationships: { requires: [] }, api: null }],
+    [
+      "mod-manager",
+      {
+        id: "mod-manager",
+        title: "Mod Manager",
+        get active() {
+          return modManagerActive;
+        },
+        relationships: { requires: [] },
+        api: {
+          apiVersion: 1,
+          open: async opts => {
+            modManagerCalls.push(opts);
+            return { opened: true };
+          },
+        },
+      },
+    ],
+    ["sealed-safe", { id: "sealed-safe", title: "Sealed Safe", active: true, relationships: { requires: [] } }],
+    ["sealed-protected", { id: "sealed-protected", title: "Sealed Protected", active: true, relationships: { requires: [] } }],
+    [
+      "hot-keep",
+      {
+        id: "hot-keep",
+        title: "Hot Keep",
+        active: true,
+        relationships: { requires: [{ id: "sealed-protected", type: "module" }] },
+      },
+    ],
+  ]);
+
+  const prevHooks = globalThis.Hooks;
+  const prevGame = globalThis.game;
+  const prevFetch = globalThis.fetch;
+  const prevFoundry = globalThis.foundry;
+
+  globalThis.Hooks = {
+    on(name, fn) {
+      const list = hooks.get(name) ?? [];
+      list.push(fn);
+      hooks.set(name, list);
+      return list.length;
+    },
+    once(name, fn) {
+      return this.on(name, fn);
+    },
+    off() {},
+    callAll() {
+      return true;
+    },
+  };
+  globalThis.foundry = {
+    applications: {
+      api: {
+        DialogV2: {
+          confirm: async opts => {
+            confirmCalls.push(opts);
+            return dialogResult;
+          },
+        },
+      },
+    },
+    utils: {
+      debouncedReload: () => {
+        reloadCalls += 1;
+      },
+    },
+  };
+  globalThis.game = {
+    modules: modulesMap,
+    world: { relationships: { requires: [] } },
+    system: { relationships: { requires: [] } },
+    user: {
+      get isGM() {
+        return userIsGM;
+      },
+      can: () => userIsGM,
+    },
+    socket: {
+      emit: (eventName, payload) => socketEmits.push([eventName, payload]),
+    },
+    settings: {
+      register() {},
+      get(ns, key) {
+        if (ns === "core" && key === "moduleConfiguration") return { ...moduleConfig };
+        if (ns === "cold-fish" && key === "activeSnapshotId") return "snap-offload";
+        if (ns === "cold-fish" && key === "vaultStorePath") return "cold-fish";
+        return "";
+      },
+      async set(ns, key, val) {
+        if (ns === "core" && key === "moduleConfiguration") moduleConfig = { ...val };
+      },
+    },
+    i18n: {
+      localize: key => key,
+      format: (key, data = {}) => `${key}:${JSON.stringify(data)}`,
+    },
+  };
+  globalThis.fetch = async url => {
+    if (String(url).endsWith("/cold-fish/snap-offload/manifest.json")) {
+      const body = JSON.stringify(sealedManifest);
+      return { ok: true, status: 200, text: async () => body, json: async () => JSON.parse(body) };
+    }
+    return { ok: false, status: 404, text: async () => "Not Found", json: async () => ({}) };
+  };
+
+  try {
+    const mod = await import(`${pathToFileURL(join(root, "module/scripts/main.mjs")).href}?t=${Date.now()}`);
+    for (const fn of hooks.get("init")) fn();
+
+    // 1. Primary path delegates to Mod Manager and does not write moduleConfiguration
+    const delegated = await mod.api.disableSealedSourceModules();
+    assert.equal(delegated.delegated, true);
+    assert.equal(delegated.via, "mod-manager");
+    assert.deepEqual(modManagerCalls, [{ action: "disable-cold-vault" }]);
+    assert.equal(moduleConfig["sealed-safe"], true);
+
+    // 2. Fallback cancel preserves moduleConfiguration
+    modManagerActive = false;
+    dialogResult = false;
+    const cancelled = await mod.api.disableSealedSourceModules();
+    assert.equal(cancelled.ok, false);
+    assert.equal(cancelled.cancelled, true);
+    assert.equal(cancelled.via, "cold-fish-fallback");
+    assert.equal(confirmCalls.length, 1);
+    assert.equal(moduleConfig["sealed-safe"], true);
+
+    // 3. Fallback confirm disables only safe sealed modules and prompts reload
+    dialogResult = true;
+    const saved = await mod.api.disableSealedSourceModules();
+    assert.equal(saved.ok, true);
+    assert.equal(saved.cancelled, false);
+    assert.deepEqual(saved.disabledIds, ["sealed-safe"]);
+    assert.equal(saved.reloaded, true);
+    assert.equal(moduleConfig["sealed-safe"], false);
+    assert.equal(moduleConfig["sealed-protected"], true);
+    assert.equal(moduleConfig["hot-keep"], true);
+    assert.equal(reloadCalls, 1);
+    assert.deepEqual(socketEmits, [["reload", undefined]]);
+
+    // 4. Non-GM user is rejected cleanly
+    userIsGM = false;
+    await assert.rejects(() => mod.api.disableSealedSourceModules(), /COLDFISH\.Offload\.Error\.PermissionDenied/);
+  } finally {
+    globalThis.Hooks = prevHooks;
+    globalThis.game = prevGame;
+    globalThis.fetch = prevFetch;
+    globalThis.foundry = prevFoundry;
   }
 });

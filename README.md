@@ -57,6 +57,7 @@ node tools/fvtt-dev.mjs --world arenae --link cold-fish
 - `listSnapshots()` / `activateSnapshot(snapshotId)` / `resolveActiveSnapshot(snapshotId?)`：读取快照注册表与切换/回退当前激活冷快照
 - `getManifest(snapshotId?)` / `searchCatalog(filter?, options?)` / `getCatalogFacets(options?)` / `getCatalogEntry(uuid, options?)`
 - `getSealedModules()` / `loadSealedModules(options?)`：仅读取激活冷快照 `manifest.json` 汇总各来源模组的封存包与条目统计（供 Mod Manager 被动读取，不拉取大索引）
+- `inspectSealedSourceModules(options?)` / `disableSealedSourceModules(options?)`：核对已封存原模组的启用与依赖阻塞状态（保护必需与活跃非封存依赖），存在 Mod Manager 时委托其批量计划停用，未启用 Mod Manager 时提供带二次确认的独立停用回退与重载提示；对应能力同步集成于冷库目录提示条与“快照与缓存”管理面板
 - `getGlobalSearchPacks()` / `setGlobalSearchPacks(collections)` / `syncEcosystem(options?)`：管理纳入 `Quick Insert` 与 `Truesight` / `Slow Insert` 全局检索的冷包白名单并触发动态增删；默认留空即保持零启动拉取，禁用任意联动模组仍各自独立运行
 - `readDocument(uuid, options?)`：按需拉取分片并经私有 `LruShardCache` 托管，返回隔离克隆文档与命中状态
 - `buildPreviewModel(uuid, options?)` / `openPreview(uuid, options?)`：打开独立于世界目录的 `ApplicationV2` 只读预览窗，并支持一键解冻到世界

@@ -1143,3 +1143,231 @@ test("ColdVaultBrowserApp renders draggable Catalog rows and manages Global Sear
     globalThis.QuickInsert = prevQuickInsert;
   }
 });
+
+test("ColdVaultBrowserApp renders offload strip/panel, delegates when Mod Manager active, and updates on moduleConfiguration changes", async () => {
+  const { FakeApplicationV2 } = createMockDomEnv();
+  const prevDoc = globalThis.document;
+  const prevFoundry = globalThis.foundry;
+  const prevHooks = globalThis.Hooks;
+  const prevGame = globalThis.game;
+
+  globalThis.document = {
+    createElement: tag => new (new FakeApplicationV2().element.constructor)(tag),
+  };
+  globalThis.foundry = {
+    applications: {
+      api: { ApplicationV2: FakeApplicationV2 },
+    },
+  };
+  let nextHookId = 1;
+  const hookListeners = new Map();
+  globalThis.Hooks = {
+    on(name, fn) {
+      const id = nextHookId++;
+      if (!hookListeners.has(name)) hookListeners.set(name, new Map());
+      hookListeners.get(name).set(id, fn);
+      return id;
+    },
+    off(name, id) {
+      hookListeners.get(name)?.delete(id);
+    },
+    callAll(name, ...args) {
+      for (const fn of hookListeners.get(name)?.values() ?? []) fn(...args);
+    },
+  };
+  globalThis.game = { modules: { get: () => undefined } };
+
+  let userIsGM = true;
+  let modManagerPresent = true;
+  let offloadPlan = {
+    snapshotId: "snap-1",
+    totalSealed: 2,
+    alreadyDisabledCount: 0,
+    disableable: [
+      { id: "m1", title: "Module One", packCount: 1, entryCount: 10 },
+      { id: "m2", title: "Module Two", packCount: 1, entryCount: 5 },
+    ],
+    skipped: [],
+    pendingReload: [],
+    totalPacks: 2,
+    totalEntries: 15,
+  };
+  const disableCalls = [];
+  const reloadCalls = [];
+
+  try {
+    const BrowserApp = createColdVaultBrowserAppClass({
+      resolveActiveSnapshot: async () => ({ storePath: "cold-fish", snapshotId: "snap-1" }),
+      getSettings: () => ({
+        vaultStorePath: "cold-fish",
+        activeSnapshotId: null,
+        cacheBudgetMb: 24,
+        cacheIdleMinutes: 10,
+        allowPlayerBrowse: true,
+      }),
+      listSnapshots: async () => ({ ok: true, storePath: "cold-fish", registry: null }),
+      activateSnapshot: async id => ({ snapshotId: id }),
+      getManifest: async snapId => ({
+        schemaVersion: 1,
+        snapshotId: snapId,
+        contentHash: "a".repeat(64),
+        builtAt: "2026-11-29T06:00:00.000Z",
+        createdAt: "2026-11-29T06:00:00.000Z",
+        tiers: ["tier1"],
+        includedModules: ["m1", "m2"],
+        packs: [
+          {
+            moduleId: "m1",
+            moduleTitle: "Module One",
+            packName: "items",
+            collection: "m1.items",
+            documentType: "Item",
+            label: "M1 Items",
+            entryCount: 10,
+            shardFiles: ["shards/m1.items/00.json"],
+            sourceBytes: 100,
+          },
+          {
+            moduleId: "m2",
+            moduleTitle: "Module Two",
+            packName: "actors",
+            collection: "m2.actors",
+            documentType: "Actor",
+            label: "M2 Actors",
+            entryCount: 5,
+            shardFiles: ["shards/m2.actors/00.json"],
+            sourceBytes: 100,
+          },
+        ],
+        totalEntries: 15,
+        translatedEntries: 0,
+        shardCount: 2,
+        indexPath: "index/catalog.json",
+        depsPath: "index/deps.json",
+        auditPath: "audit/admission.json",
+        sourceDigests: {},
+      }),
+      getCatalogFacets: async () => ({ modules: ["m1", "m2"], collections: ["m1.items", "m2.actors"], documentTypes: ["Item", "Actor"] }),
+      searchCatalog: async () => ({ total: 0, entries: [] }),
+      openPreview: async () => {},
+      thawEntry: async () => ({
+        snapshotId: "snap-1",
+        rootSourceUuid: "Compendium.m1.items.Item.it1",
+        rootWorldUuid: "Item.w1",
+        rootDocument: {},
+        documents: [],
+        createdCount: 0,
+        reusedCount: 0,
+        cyclePatchedCount: 0,
+        externalUuids: [],
+        missing: [],
+        warnings: [],
+      }),
+      findExistingWorldDocument: () => null,
+      collectThawedSourceUuids: () => new Set(),
+      getCacheStats: () => ({ ...DEFAULT_CACHE_STATS }),
+      pruneCache: () => 0,
+      clearShardCache: () => {},
+      inspectSealedSourceModules: async () => offloadPlan,
+      disableSealedSourceModules: async opts => {
+        disableCalls.push(opts);
+        return { ok: true, cancelled: false, delegated: modManagerPresent, via: modManagerPresent ? "mod-manager" : "cold-fish-fallback", plan: offloadPlan, disabledIds: [], reloaded: false };
+      },
+      hasModManagerApi: () => modManagerPresent,
+      promptWorldReload: async count => {
+        reloadCalls.push(count);
+        return false;
+      },
+      getUser: () => ({ id: "u1", isGM: userIsGM }),
+      localize: key => key,
+      format: (key, data = {}) => `${key}:${JSON.stringify(data)}`,
+      notify() {},
+    });
+
+    const browser = new BrowserApp();
+    await browser.render(true);
+
+    const strip = browser.element.querySelector(".cf-offload-strip");
+    assert.equal(strip.hidden, false);
+    const offloadBtn = strip.querySelector('[data-action="offload-sealed-modules"]');
+    assert.ok(offloadBtn);
+    assert.match(offloadBtn.textContent, /COLDFISH\.Browser\.Offload\.DisableInModManager/);
+
+    await offloadBtn.trigger("click");
+    assert.equal(disableCalls.length, 1);
+
+    // Non-matching setting update does not hide strip; moduleConfiguration update transitions to pending reload
+    offloadPlan = {
+      snapshotId: "snap-1",
+      totalSealed: 2,
+      alreadyDisabledCount: 0,
+      disableable: [],
+      skipped: [],
+      pendingReload: [
+        { id: "m1", title: "Module One", packCount: 1, entryCount: 10 },
+        { id: "m2", title: "Module Two", packCount: 1, entryCount: 5 },
+      ],
+      totalPacks: 0,
+      totalEntries: 0,
+    };
+    Hooks.callAll("updateSetting", { key: "core.moduleConfiguration" });
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    const reloadBtn = strip.querySelector('[data-action="reload-world"]');
+    assert.ok(reloadBtn);
+    await reloadBtn.trigger("click");
+    assert.deepEqual(reloadCalls, [2]);
+
+    // After reload completes (all already disabled), strip hides and Manage panel shows completion badge
+    offloadPlan = {
+      snapshotId: "snap-1",
+      totalSealed: 2,
+      alreadyDisabledCount: 2,
+      disableable: [],
+      skipped: [],
+      pendingReload: [],
+      totalPacks: 0,
+      totalEntries: 0,
+    };
+    Hooks.callAll("updateSetting", { key: "core.moduleConfiguration" });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(strip.hidden, true);
+    await browser.setTab("manage");
+    const panel = browser.element.querySelector(".cf-offload-panel");
+    assert.equal(panel.hidden, false);
+    assert.match(panel.textContent, /COLDFISH\.Browser\.Offload\.AllDoneBadge/);
+
+    // When Mod Manager is absent and disableable items exist, fallback button label is used
+    modManagerPresent = false;
+    offloadPlan = {
+      snapshotId: "snap-1",
+      totalSealed: 2,
+      alreadyDisabledCount: 1,
+      disableable: [{ id: "m1", title: "Module One", packCount: 1, entryCount: 10 }],
+      skipped: [],
+      pendingReload: [],
+      totalPacks: 1,
+      totalEntries: 10,
+    };
+    Hooks.callAll("updateSetting", { key: "core.moduleConfiguration" });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.match(
+      panel.querySelector('[data-action="offload-sealed-modules"]').textContent,
+      /COLDFISH\.Browser\.Offload\.DisableFallback/,
+    );
+    await browser.close();
+
+    // Non-GM user never sees offload controls
+    userIsGM = false;
+    const playerBrowser = new BrowserApp({ initialTab: "manage" });
+    await playerBrowser.render(true);
+    assert.equal(playerBrowser.element.querySelector(".cf-offload-strip").hidden, true);
+    assert.equal(playerBrowser.element.querySelector(".cf-offload-panel").hidden, true);
+    await playerBrowser.close();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.foundry = prevFoundry;
+    globalThis.Hooks = prevHooks;
+    globalThis.game = prevGame;
+  }
+});

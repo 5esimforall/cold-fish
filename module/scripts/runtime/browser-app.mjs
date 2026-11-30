@@ -5,7 +5,7 @@ import {
   isCatalogEntryThawed,
   reconcileCatalogFilter,
 } from "../domain/catalog-index.mjs";
-import { buildColdDragData, parseGlobalSearchPacks } from "../domain/ecosystem.mjs";
+import { buildColdDragData, formatColdSourceSkipReason, parseGlobalSearchPacks } from "../domain/ecosystem.mjs";
 import { sanitizeMediaPath } from "../domain/preview-model.mjs";
 import { isSupportedThawDocumentType } from "../domain/thaw-prepare.mjs";
 import { resolveDataRoute } from "./vault-loader.mjs";
@@ -16,6 +16,8 @@ import { resolveDataRoute } from "./vault-loader.mjs";
  * @typedef {import('../../../types/vault.d.ts').ColdEcosystemSyncSummary} ColdEcosystemSyncSummary
  * @typedef {import('../../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry
  * @typedef {import('../../../types/vault.d.ts').ColdPackSummary} ColdPackSummary
+ * @typedef {import('../../../types/vault.d.ts').ColdSourceDisablePlan} ColdSourceDisablePlan
+ * @typedef {import('../../../types/vault.d.ts').ColdSourceDisableResult} ColdSourceDisableResult
  * @typedef {import('../../../types/vault.d.ts').LruCacheStats} LruCacheStats
  * @typedef {import('../../../types/vault.d.ts').ThawOptions} ThawOptions
  * @typedef {import('../../../types/vault.d.ts').ThawResult} ThawResult
@@ -47,7 +49,7 @@ const WATCHED_WORLD_DOC_HOOKS = /** @type {const} */ ([
   "deleteCards",
 ]);
 
-/** @typedef {"coldFishSnapshotChanged" | "coldFishGlobalSearchChanged" | (typeof WATCHED_WORLD_DOC_HOOKS)[number]} BrowserHookName */
+/** @typedef {"coldFishSnapshotChanged" | "coldFishGlobalSearchChanged" | "updateSetting" | (typeof WATCHED_WORLD_DOC_HOOKS)[number]} BrowserHookName */
 
 /**
  * @param {string} tag
@@ -159,6 +161,10 @@ function getApplicationV2Base() {
  *   getGlobalSearchPacks?: () => string[],
  *   setGlobalSearchPacks?: (collections: string[]) => Promise<string[]>,
  *   getEcosystemStatus?: () => ColdEcosystemSyncSummary,
+ *   inspectSealedSourceModules?: (options?: { snapshotId?: string | null, force?: boolean }) => Promise<ColdSourceDisablePlan>,
+ *   disableSealedSourceModules?: (options?: { snapshotId?: string | null, preferFallback?: boolean }) => Promise<ColdSourceDisableResult>,
+ *   hasModManagerApi?: () => boolean,
+ *   promptWorldReload?: (pendingCount: number) => Promise<boolean>,
  *   getUser?: () => { id?: string, isGM?: boolean } | null | undefined,
  *   getRoute?: (relPath: string) => string,
  *   localize?: (key: string) => string,
@@ -186,6 +192,10 @@ export function createColdVaultBrowserAppClass(deps) {
     getGlobalSearchPacks = () => [],
     setGlobalSearchPacks = null,
     getEcosystemStatus = null,
+    inspectSealedSourceModules = null,
+    disableSealedSourceModules = null,
+    hasModManagerApi = null,
+    promptWorldReload = null,
     getUser = () => (typeof game !== "undefined" ? game?.user : undefined),
     getRoute,
     localize = key => (typeof game !== "undefined" ? game?.i18n?.localize?.(key) ?? key : key),
@@ -268,6 +278,8 @@ export function createColdVaultBrowserAppClass(deps) {
       this._refreshTelemetryImpl = null;
       /** @type {(() => void) | null} */
       this._refreshGlobalSearchImpl = null;
+      /** @type {(() => Promise<void>) | null} */
+      this._refreshOffloadStatusImpl = null;
       /** @type {Array<[BrowserHookName, number]>} */
       this._hookIds = [];
       /** @type {ReturnType<typeof setTimeout> | null} */
@@ -318,6 +330,9 @@ export function createColdVaultBrowserAppClass(deps) {
       let busyThawUuid = /** @type {string | null} */ (null);
       /** @type {{ level: "info" | "error", text: string } | null} */
       let statusBanner = null;
+      /** @type {ColdSourceDisablePlan | null} */
+      let currentOffloadPlan = null;
+      let busyOffload = false;
 
       // Header with tabs & summary pill
       const headerBar = el("div", null, "cf-browser-header");
@@ -344,6 +359,8 @@ export function createColdVaultBrowserAppClass(deps) {
 
       // Panel 1: Catalog
       const catalogPane = el("div", null, "cf-browser-pane cf-catalog-pane");
+      const offloadStrip = el("div", null, "cf-offload-strip");
+      offloadStrip.hidden = true;
 
       const filterBar = el("div", null, "cf-filter-bar");
       const searchInput = document.createElement("input");
@@ -413,14 +430,16 @@ export function createColdVaultBrowserAppClass(deps) {
       nextBtn.textContent = `${t("COLDFISH.Browser.Page.Next")} →`;
 
       pagerBar.append(prevBtn, pageInfo, nextBtn);
-      catalogPane.append(filterBar, countLine, listHost, pagerBar);
+      catalogPane.append(offloadStrip, filterBar, countLine, listHost, pagerBar);
 
       // Panel 2: Snapshots, Global Search Opt-In & Cache Management
       const managePane = el("div", null, "cf-browser-pane cf-manage-pane");
+      const offloadSection = el("section", null, "cf-panel cf-offload-panel");
+      offloadSection.hidden = true;
       const telemetrySection = el("section", null, "cf-panel");
       const ecosystemSection = el("section", null, "cf-panel cf-ecosystem-panel");
       const snapshotsSection = el("section", null, "cf-panel");
-      managePane.append(telemetrySection, ecosystemSection, snapshotsSection);
+      managePane.append(offloadSection, telemetrySection, ecosystemSection, snapshotsSection);
 
       let draftWhitelist = new Set(parseGlobalSearchPacks(getGlobalSearchPacks()));
       let dirtyWhitelist = false;
@@ -1217,10 +1236,22 @@ export function createColdVaultBrowserAppClass(deps) {
             packLabels = new Map(manifest.packs.map(p => [p.collection, p.label || p.collection]));
             this._filter = reconcileCatalogFilter(this._filter, facets);
             this._page = 0;
+            if (Boolean(getUser()?.isGM) && typeof inspectSealedSourceModules === "function") {
+              try {
+                const nextOffload = await inspectSealedSourceModules({ snapshotId: resolvedSnapshotId });
+                if (this._disposed || reqId !== refreshSeq) return { ok: false, error: "Superseded" };
+                currentOffloadPlan = nextOffload;
+              } catch {
+                currentOffloadPlan = null;
+              }
+            } else {
+              currentOffloadPlan = null;
+            }
           } else {
             currentManifest = null;
             currentFacets = { modules: [], collections: [], documentTypes: [] };
             packLabels = new Map();
+            currentOffloadPlan = null;
             this._page = 0;
           }
         } catch (err) {
@@ -1242,6 +1273,7 @@ export function createColdVaultBrowserAppClass(deps) {
           draftWhitelist = new Set(parseGlobalSearchPacks(getGlobalSearchPacks()));
         }
         renderBanner();
+        renderOffloadViews();
         populateSelectOptions();
         renderTelemetry();
         renderEcosystemPanel();
@@ -1299,14 +1331,184 @@ export function createColdVaultBrowserAppClass(deps) {
         catalogPane.hidden = !isCatalog;
         managePane.hidden = isCatalog;
         if (!isCatalog) {
+          renderOffloadViews();
           renderTelemetry();
           renderEcosystemPanel();
           renderSnapshotsPanel();
         }
       };
 
+      const makeOffloadActionButton = (/** @type {ColdSourceDisablePlan} */ plan) => {
+        const useModManager = Boolean(hasModManagerApi?.());
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "cf-btn cf-btn-primary";
+        btn.disabled = busyOffload || !disableSealedSourceModules;
+        if (plan.disableable.length > 0) {
+          btn.setAttribute("data-action", "offload-sealed-modules");
+          btn.textContent = tf(
+            useModManager
+              ? "COLDFISH.Browser.Offload.DisableInModManager"
+              : "COLDFISH.Browser.Offload.DisableFallback",
+            { count: plan.disableable.length },
+          );
+          btn.addEventListener("click", async () => {
+            if (busyOffload || this._disposed || typeof disableSealedSourceModules !== "function") return;
+            busyOffload = true;
+            renderOffloadViews();
+            try {
+              const res = await disableSealedSourceModules({ snapshotId: resolvedSnapshotId });
+              if (this._disposed) return;
+              if (!res.delegated && !res.cancelled && !res.reloaded && res.disabledIds.length > 0) {
+                const msg = tf("COLDFISH.Offload.SavedNotice", { count: res.disabledIds.length });
+                statusBanner = { level: "info", text: msg };
+                renderBanner();
+                notify("info", msg);
+              }
+              await refreshOffloadStatus();
+            } catch (err) {
+              if (this._disposed) return;
+              const msg = err instanceof Error ? err.message : String(err);
+              statusBanner = { level: "error", text: msg };
+              renderBanner();
+              notify("error", msg);
+            } finally {
+              busyOffload = false;
+              if (!this._disposed) renderOffloadViews();
+            }
+          });
+          return btn;
+        }
+        if (plan.pendingReload.length > 0 && typeof promptWorldReload === "function") {
+          btn.setAttribute("data-action", "reload-world");
+          btn.textContent = t("COLDFISH.Browser.Offload.ReloadWorld");
+          btn.addEventListener("click", () => {
+            void promptWorldReload(plan.pendingReload.length);
+          });
+          return btn;
+        }
+        return null;
+      };
+
+      const renderOffloadViews = () => {
+        const isGM = Boolean(getUser()?.isGM);
+        const plan = currentOffloadPlan;
+
+        // 1. Contextual strip on Catalog tab (only when actionable disable or pending reload exists)
+        offloadStrip.replaceChildren();
+        if (!isGM || !plan || (plan.disableable.length === 0 && plan.pendingReload.length === 0)) {
+          offloadStrip.hidden = true;
+        } else {
+          offloadStrip.hidden = false;
+          const info = el("div", null, "cf-offload-strip-info");
+          info.append(el("i", null, "fa-solid fa-snowflake"));
+          const summaryText =
+            plan.disableable.length > 0
+              ? tf("COLDFISH.Browser.Offload.StripSummary", {
+                  count: plan.disableable.length,
+                  packs: plan.totalPacks,
+                  entries: plan.totalEntries,
+                })
+              : tf("COLDFISH.Browser.Offload.PendingReloadSummary", {
+                  count: plan.pendingReload.length,
+                });
+          info.append(el("span", summaryText));
+          offloadStrip.append(info);
+          const actionBtn = makeOffloadActionButton(plan);
+          if (actionBtn) offloadStrip.append(actionBtn);
+        }
+
+        // 2. Full summary panel on Snapshots & Cache tab
+        offloadSection.replaceChildren();
+        if (!isGM || !currentManifest || !plan || plan.totalSealed === 0) {
+          offloadSection.hidden = true;
+          return;
+        }
+        offloadSection.hidden = false;
+
+        const headRow = el("div", null, "cf-section-head");
+        headRow.append(el("h3", t("COLDFISH.Browser.Offload.PanelTitle"), "cf-panel-title"));
+        const panelActionBtn = makeOffloadActionButton(plan);
+        if (panelActionBtn) {
+          headRow.append(panelActionBtn);
+        } else if (plan.disableable.length === 0 && plan.pendingReload.length === 0 && plan.skipped.length === 0) {
+          headRow.append(
+            el(
+              "span",
+              tf("COLDFISH.Browser.Offload.AllDoneBadge", { count: plan.alreadyDisabledCount }),
+              "cf-thawed-badge",
+            ),
+          );
+        }
+        offloadSection.append(headRow);
+
+        const badgesRow = el("div", null, "cf-badge-row");
+        badgesRow.append(
+          el("span", tf("COLDFISH.Browser.Offload.BadgeTotal", { count: plan.totalSealed }), "cf-badge"),
+          el("span", tf("COLDFISH.Browser.Offload.BadgeDisabled", { count: plan.alreadyDisabledCount }), "cf-badge"),
+        );
+        if (plan.disableable.length > 0) {
+          badgesRow.append(
+            el("span", tf("COLDFISH.Browser.Offload.BadgeDisableable", { count: plan.disableable.length }), "cf-badge"),
+          );
+        }
+        if (plan.pendingReload.length > 0) {
+          badgesRow.append(
+            el("span", tf("COLDFISH.Browser.Offload.BadgePendingReload", { count: plan.pendingReload.length }), "cf-badge"),
+          );
+        }
+        if (plan.skipped.length > 0) {
+          badgesRow.append(
+            el("span", tf("COLDFISH.Browser.Offload.BadgeSkipped", { count: plan.skipped.length }), "cf-badge"),
+          );
+        }
+        offloadSection.append(badgesRow);
+
+        if (plan.disableable.length > 0) {
+          const hintKey = hasModManagerApi?.()
+            ? "COLDFISH.Browser.Offload.HintModManager"
+            : "COLDFISH.Browser.Offload.HintFallback";
+          offloadSection.append(el("div", t(hintKey), "cf-submeta"));
+        } else if (plan.pendingReload.length > 0) {
+          offloadSection.append(
+            el(
+              "div",
+              tf("COLDFISH.Browser.Offload.PendingReloadSummary", { count: plan.pendingReload.length }),
+              "cf-submeta",
+            ),
+          );
+        }
+
+        if (plan.skipped.length > 0) {
+          const skippedList = document.createElement("ul");
+          skippedList.className = "cf-offload-skipped-list";
+          for (const item of plan.skipped) {
+            const li = document.createElement("li");
+            li.textContent = formatColdSourceSkipReason(item, (key, data) => tf(key, data ?? {}));
+            skippedList.append(li);
+          }
+          offloadSection.append(skippedList);
+        }
+      };
+
+      const refreshOffloadStatus = async () => {
+        if (this._disposed) return;
+        if (!Boolean(getUser()?.isGM) || typeof inspectSealedSourceModules !== "function") {
+          currentOffloadPlan = null;
+          renderOffloadViews();
+          return;
+        }
+        try {
+          currentOffloadPlan = await inspectSealedSourceModules({ snapshotId: resolvedSnapshotId });
+        } catch {
+          currentOffloadPlan = null;
+        }
+        if (!this._disposed) renderOffloadViews();
+      };
+
       this._setTabImpl = applyTab;
       this._refreshSnapshotAndCatalogImpl = refreshSnapshotAndCatalog;
+      this._refreshOffloadStatusImpl = refreshOffloadStatus;
       this._refreshTelemetryImpl = renderTelemetry;
       this._refreshGlobalSearchImpl = () => {
         if (this._disposed) return;
@@ -1432,6 +1634,14 @@ export function createColdVaultBrowserAppClass(deps) {
       });
       this._hookIds.push(["coldFishGlobalSearchChanged", globalSearchHookId]);
 
+      const settingHookId = Hooks.on("updateSetting", setting => {
+        if (this._disposed) return;
+        if (setting?.key === "core.moduleConfiguration") {
+          void this._refreshOffloadStatusImpl?.();
+        }
+      });
+      this._hookIds.push(["updateSetting", settingHookId]);
+
       const scheduleThawRefresh = () => {
         if (this._disposed) return;
         if (this._worldRefreshTimer) clearTimeout(this._worldRefreshTimer);
@@ -1475,6 +1685,7 @@ export function createColdVaultBrowserAppClass(deps) {
       this._refreshWorldThawedImpl = null;
       this._refreshTelemetryImpl = null;
       this._refreshGlobalSearchImpl = null;
+      this._refreshOffloadStatusImpl = null;
     }
   };
 }

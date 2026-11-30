@@ -6,8 +6,10 @@ import {
   buildSealedModulesState,
   buildTruesightPublicationInputs,
   extractCompactIndexMeta,
+  formatColdSourceSkipReason,
   isColdDropPayload,
   parseGlobalSearchPacks,
+  planColdSourceDisable,
   reconstructIndexDocumentShape,
   resolveVirtualPackSourceBook,
   selectGlobalSearchPacks,
@@ -719,4 +721,66 @@ test("fromDropData intercepts cold payloads, respects live packs, reuses world d
   });
   assert.equal(disabledDrop, null);
   assert.equal(notifications.at(-1)?.msg, "COLDFISH.Browser.Error.PlayerDisabled");
+});
+
+test("planColdSourceDisable protects mandatory, active dependents, and tracks pendingReload vs alreadyDisabled", () => {
+  const sealedState = {
+    active: true,
+    snapshotId: "snap-offload",
+    contentHash: "b".repeat(64),
+    modules: [
+      { moduleId: "sealed-solo", title: "Sealed Solo", packCount: 2, entryCount: 30, collections: [] },
+      { moduleId: "sealed-base", title: "Sealed Base", packCount: 1, entryCount: 10, collections: [] },
+      { moduleId: "sealed-addon", title: "Sealed Addon", packCount: 3, entryCount: 40, collections: [] },
+      { moduleId: "sealed-mand", title: "Sealed Mandatory", packCount: 1, entryCount: 5, collections: [] },
+      { moduleId: "sealed-req-by-mand", title: "Sealed Req By Mand", packCount: 1, entryCount: 6, collections: [] },
+      { moduleId: "sealed-mid", title: "Sealed Mid", packCount: 1, entryCount: 8, collections: [] },
+      { moduleId: "sealed-hot-dep", title: "Sealed Hot Dep", packCount: 1, entryCount: 9, collections: [] },
+      { moduleId: "sealed-pending", title: "Sealed Pending", packCount: 2, entryCount: 15, collections: [] },
+      { moduleId: "sealed-off", title: "Sealed Off", packCount: 4, entryCount: 60, collections: [] },
+    ],
+  };
+
+  const installed = [
+    { id: "sealed-solo", title: "Sealed Solo", active: true, configured: true, requires: [] },
+    { id: "sealed-base", title: "Sealed Base", active: true, configured: true, requires: [] },
+    { id: "sealed-addon", title: "Sealed Addon", active: true, configured: true, requires: ["sealed-base"] },
+    { id: "sealed-mand", title: "Sealed Mandatory", active: true, configured: true, mandatory: true, requires: ["sealed-req-by-mand"] },
+    { id: "sealed-req-by-mand", title: "Sealed Req By Mand", active: true, configured: true, requires: [] },
+    { id: "sealed-mid", title: "Sealed Mid", active: true, configured: true, requires: [] },
+    { id: "sealed-hot-dep", title: "Sealed Hot Dep", active: true, configured: true, requires: ["sealed-mid"] },
+    { id: "hot-consumer", title: "Hot Consumer", active: true, configured: true, requires: ["sealed-hot-dep"] },
+    { id: "sealed-pending", title: "Sealed Pending", active: true, configured: false, requires: [] },
+    { id: "sealed-off", title: "Sealed Off", active: false, configured: false, requires: [] },
+  ];
+
+  const plan = planColdSourceDisable(sealedState, installed);
+  assert.equal(plan.snapshotId, "snap-offload");
+  assert.equal(plan.totalSealed, 9);
+  assert.equal(plan.alreadyDisabledCount, 1);
+  assert.deepEqual(plan.pendingReload.map(m => m.id), ["sealed-pending"]);
+  assert.deepEqual(plan.disableable.map(m => m.id), ["sealed-addon", "sealed-base", "sealed-solo"]);
+  assert.equal(plan.totalPacks, 6);
+  assert.equal(plan.totalEntries, 80);
+  assert.deepEqual(
+    plan.skipped.map(s => ({ id: s.id, reason: s.reason, blockers: s.blockers.map(b => b.id) })),
+    [
+      { id: "sealed-hot-dep", reason: "activeDependent", blockers: ["hot-consumer"] },
+      { id: "sealed-mand", reason: "mandatory", blockers: [] },
+      { id: "sealed-mid", reason: "activeDependent", blockers: ["hot-consumer"] },
+      { id: "sealed-req-by-mand", reason: "requiredByMandatory", blockers: ["sealed-mand"] },
+    ],
+  );
+
+  const formatted = plan.skipped.map(item =>
+    formatColdSourceSkipReason(item, (key, data) => `${key}:${JSON.stringify(data)}`),
+  );
+  assert.equal(formatted.length, 4);
+  assert.match(formatted[0], /COLDFISH\.Offload\.SkippedDependent.*Hot Consumer/);
+  assert.match(formatted[1], /COLDFISH\.Offload\.SkippedMandatory/);
+  assert.match(formatted[3], /COLDFISH\.Offload\.SkippedRequiredByMandatory.*Sealed Mandatory/);
+
+  const inactive = planColdSourceDisable({ active: false, snapshotId: "snap-offload", modules: sealedState.modules }, installed);
+  assert.equal(inactive.totalSealed, 0);
+  assert.deepEqual(inactive.disableable, []);
 });

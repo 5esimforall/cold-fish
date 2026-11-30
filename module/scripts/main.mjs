@@ -1,6 +1,11 @@
 // @ts-check
 
-import { parseGlobalSearchPacks, serializeGlobalSearchPacks } from "./domain/ecosystem.mjs";
+import {
+  formatColdSourceSkipReason,
+  parseGlobalSearchPacks,
+  planColdSourceDisable,
+  serializeGlobalSearchPacks,
+} from "./domain/ecosystem.mjs";
 import { isSupportedThawDocumentType } from "./domain/thaw-prepare.mjs";
 import { DEFAULT_VAULT_STORE_PATH, isValidSnapshotId, normalizeVaultStorePath } from "./domain/vault-contract.mjs";
 import { createColdVaultBrowserAppClass } from "./runtime/browser-app.mjs";
@@ -18,6 +23,9 @@ import { createVaultClient } from "./runtime/vault-loader.mjs";
 /** @typedef {import('../../types/vault.d.ts').ColdEcosystemSyncSummary} ColdEcosystemSyncSummary */
 /** @typedef {import('../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry */
 /** @typedef {import('../../types/vault.d.ts').ColdPreviewModel} ColdPreviewModel */
+/** @typedef {import('../../types/vault.d.ts').ColdSourceDisablePlan} ColdSourceDisablePlan */
+/** @typedef {import('../../types/vault.d.ts').ColdSourceDisableResult} ColdSourceDisableResult */
+/** @typedef {import('../../types/vault.d.ts').ColdSourceModuleSnapshot} ColdSourceModuleSnapshot */
 /** @typedef {import('../../types/vault.d.ts').ColdVaultSealedState} ColdVaultSealedState */
 /** @typedef {import('../../types/vault.d.ts').LruCacheStats} LruCacheStats */
 /** @typedef {import('../../types/vault.d.ts').ThawOptions} ThawOptions */
@@ -540,6 +548,342 @@ export async function syncEcosystem(options = {}) {
 }
 
 /**
+ * Collect current installed modules, persisted `moduleConfiguration` flags, and world/system mandatory roots.
+ * @returns {{ installed: ColdSourceModuleSnapshot[], mandatoryRoots: string[], configuredMap: Record<string, boolean> }}
+ */
+function collectInstalledModuleSnapshots() {
+  /** @type {Record<string, boolean>} */
+  const configuredMap = {};
+  try {
+    const rawConfig =
+      typeof game !== "undefined" ? game?.settings?.get("core", "moduleConfiguration") : undefined;
+    if (rawConfig && typeof rawConfig === "object") {
+      for (const [id, enabled] of Object.entries(rawConfig)) {
+        if (typeof enabled === "boolean") configuredMap[id] = enabled;
+      }
+    }
+  } catch {
+    // Ignore early-init reads before settings exist
+  }
+
+  /** @type {Set<string>} */
+  const mandatoryRoots = new Set();
+  if (typeof game !== "undefined") {
+    const worldReqs = /** @type {Iterable<{ id?: string, type?: string }> | undefined} */ (
+      game?.world?.relationships?.requires
+    );
+    if (worldReqs) {
+      for (const rel of worldReqs) {
+        if (rel?.id && (!rel.type || rel.type === "module")) mandatoryRoots.add(String(rel.id));
+      }
+    }
+    const sysReqs = /** @type {Iterable<{ id?: string, type?: string }> | undefined} */ (
+      game?.system?.relationships?.requires
+    );
+    if (sysReqs) {
+      for (const rel of sysReqs) {
+        if (rel?.id && (!rel.type || rel.type === "module")) mandatoryRoots.add(String(rel.id));
+      }
+    }
+  }
+
+  /** @type {ColdSourceModuleSnapshot[]} */
+  const installed = [];
+  const modules = typeof game !== "undefined" ? game?.modules : undefined;
+  if (modules) {
+    const iterable =
+      typeof modules.values === "function"
+        ? modules.values()
+        : /** @type {Iterable<foundry.packages.Module>} */ (modules);
+    for (const mod of iterable) {
+      if (!mod?.id) continue;
+      /** @type {string[]} */
+      const requires = [];
+      const modReqs = /** @type {Iterable<{ id?: string, type?: string }> | undefined} */ (
+        mod.relationships?.requires
+      );
+      if (modReqs) {
+        for (const rel of modReqs) {
+          if (rel?.id && (!rel.type || rel.type === "module")) requires.push(String(rel.id));
+        }
+      }
+      installed.push({
+        id: mod.id,
+        title: mod.title || mod.id,
+        active: Boolean(mod.active),
+        configured: typeof configuredMap[mod.id] === "boolean" ? configuredMap[mod.id] : Boolean(mod.active),
+        mandatory: mandatoryRoots.has(mod.id),
+        requires,
+      });
+    }
+  }
+
+  return { installed, mandatoryRoots: [...mandatoryRoots], configuredMap };
+}
+
+/**
+ * @returns {NonNullable<import('fvtt-types/configuration').ModuleConfig["mod-manager"]["api"]> | null}
+ */
+function getModManagerApi() {
+  const mod =
+    typeof game !== "undefined"
+      ? /** @type {(foundry.packages.Module & import('fvtt-types/configuration').ModuleConfig["mod-manager"]) | undefined} */ (
+          game?.modules?.get?.("mod-manager")
+        )
+      : undefined;
+  if (!mod?.active || typeof mod.api?.open !== "function") return null;
+  return mod.api;
+}
+
+/**
+ * @returns {boolean}
+ */
+function hasActiveModManagerApi() {
+  return Boolean(getModManagerApi());
+}
+
+/**
+ * @param {string} raw
+ * @returns {string}
+ */
+function escapeHtmlText(raw) {
+  return String(raw)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+/**
+ * Prompt GM confirmation using Foundry ApplicationV2 DialogV2 with Dialog fallback.
+ * @param {{ title: string, content: HTMLElement | string, yesLabel: string, noLabel: string }} options
+ * @returns {Promise<boolean>}
+ */
+async function confirmModalDialog({ title, content, yesLabel, noLabel }) {
+  const v2Confirm =
+    typeof foundry !== "undefined" ? foundry?.applications?.api?.DialogV2?.confirm : undefined;
+  if (typeof v2Confirm === "function") {
+    return Boolean(
+      await v2Confirm({
+        modal: true,
+        window: { title },
+        // Foundry V2 accepts a DOM element at runtime, while fvtt-types models a recursive Partial<HTMLElement>.
+        content: /** @type {string} */ (/** @type {unknown} */ (content)),
+        yes: { label: yesLabel },
+        no: { label: noLabel, default: true },
+      }),
+    );
+  }
+  const htmlContent = typeof content === "string" ? content : content?.outerHTML ?? "";
+  if (typeof Dialog !== "undefined" && typeof Dialog?.confirm === "function") {
+    return Boolean(
+      await Dialog.confirm({
+        title,
+        content: htmlContent,
+      }),
+    );
+  }
+  return false;
+}
+
+/**
+ * Build safe DOM (or escaped HTML string in headless environments) for standalone offload confirmation.
+ * @param {ColdSourceDisablePlan} plan
+ * @returns {HTMLElement | string}
+ */
+function buildFallbackOffloadConfirmContent(plan) {
+  const bodyText = localizeKey("COLDFISH.Offload.Confirm.Body", {
+    count: plan.disableable.length,
+    packs: plan.totalPacks,
+    entries: plan.totalEntries,
+  });
+  const hintText = localizeKey("COLDFISH.Offload.Confirm.Hint");
+  const itemLabel = (/** @type {import('../../types/vault.d.ts').ColdSourceDisableTarget} */ item) =>
+    `${item.title} (${item.packCount} packs, ${item.entryCount} entries)`;
+
+  if (typeof document !== "undefined" && typeof document.createElement === "function") {
+    const container = document.createElement("div");
+    const intro = document.createElement("p");
+    intro.textContent = bodyText;
+    container.append(intro);
+
+    const list = document.createElement("ul");
+    list.className = "cf-offload-confirm-list";
+    for (const item of plan.disableable) {
+      const li = document.createElement("li");
+      li.textContent = itemLabel(item);
+      list.append(li);
+    }
+    container.append(list);
+
+    if (plan.skipped.length > 0) {
+      const heading = document.createElement("p");
+      heading.className = "cf-offload-confirm-subheading";
+      heading.textContent = localizeKey("COLDFISH.Offload.Confirm.SkippedHeading");
+      container.append(heading);
+
+      const skippedList = document.createElement("ul");
+      skippedList.className = "cf-offload-confirm-list";
+      for (const item of plan.skipped) {
+        const li = document.createElement("li");
+        li.textContent = formatColdSourceSkipReason(item, (key, data) => localizeKey(key, data));
+        skippedList.append(li);
+      }
+      container.append(skippedList);
+    }
+
+    const hint = document.createElement("p");
+    hint.className = "cf-offload-confirm-hint";
+    hint.textContent = hintText;
+    container.append(hint);
+    return container;
+  }
+
+  const itemsHtml = plan.disableable.map(item => `<li>${escapeHtmlText(itemLabel(item))}</li>`).join("");
+  const skippedHtml = plan.skipped.length
+    ? `<p class="cf-offload-confirm-subheading">${escapeHtmlText(localizeKey("COLDFISH.Offload.Confirm.SkippedHeading"))}</p><ul class="cf-offload-confirm-list">${plan.skipped
+        .map(item => `<li>${escapeHtmlText(formatColdSourceSkipReason(item, (key, data) => localizeKey(key, data)))}</li>`)
+        .join("")}</ul>`
+    : "";
+  return `<div><p>${escapeHtmlText(bodyText)}</p><ul class="cf-offload-confirm-list">${itemsHtml}</ul>${skippedHtml}<p class="cf-offload-confirm-hint">${escapeHtmlText(hintText)}</p></div>`;
+}
+
+/**
+ * Prompt the GM to reload the world after saving module configuration changes.
+ * @param {number} pendingCount
+ * @returns {Promise<boolean>}
+ */
+export async function promptWorldReload(pendingCount) {
+  const user = typeof game !== "undefined" ? game?.user : undefined;
+  if (!user?.isGM) return false;
+  const proceed = await confirmModalDialog({
+    title: localizeKey("COLDFISH.Offload.ReloadTitle"),
+    content: `<p>${escapeHtmlText(localizeKey("COLDFISH.Offload.ReloadBody", { count: Math.max(1, pendingCount) }))}</p>`,
+    yesLabel: localizeKey("COLDFISH.Offload.ReloadNow"),
+    noLabel: localizeKey("COLDFISH.Offload.ReloadLater"),
+  });
+  if (!proceed) return false;
+  if (typeof game !== "undefined") game.socket?.emit?.("reload");
+  if (typeof foundry !== "undefined") foundry?.utils?.debouncedReload?.();
+  return true;
+}
+
+/**
+ * Inspect sealed source modules in the active snapshot against currently installed and configured modules.
+ * @param {{ snapshotId?: string | null, force?: boolean }} [options]
+ * @returns {Promise<ColdSourceDisablePlan>}
+ */
+export async function inspectSealedSourceModules(options = {}) {
+  assertCanBrowse();
+  const sealedState = await ecosystemBridge.loadSealedModules(options);
+  const { installed, mandatoryRoots } = collectInstalledModuleSnapshots();
+  return planColdSourceDisable(sealedState, installed, {
+    snapshotId: options?.snapshotId ?? sealedState.snapshotId ?? null,
+    mandatoryRootIds: mandatoryRoots,
+  });
+}
+
+/**
+ * Offload safe enabled sealed modules either by delegating to Mod Manager's draft planner (preferred)
+ * or via Cold Fish's standalone GM-confirmed fallback when Mod Manager is inactive.
+ * @param {{ snapshotId?: string | null, preferFallback?: boolean }} [options]
+ * @returns {Promise<ColdSourceDisableResult>}
+ */
+export async function disableSealedSourceModules(options = {}) {
+  const user = typeof game !== "undefined" ? game?.user : undefined;
+  const canModify = Boolean(user?.isGM && (typeof user.can !== "function" || user.can("SETTINGS_MODIFY")));
+  if (!canModify) {
+    throw new Error(localizeKey("COLDFISH.Offload.Error.PermissionDenied"));
+  }
+
+  const plan = await inspectSealedSourceModules({ snapshotId: options?.snapshotId ?? null, force: false });
+  const modManagerApi = options?.preferFallback ? null : getModManagerApi();
+  if (modManagerApi?.open) {
+    await modManagerApi.open({ action: "disable-cold-vault" });
+    return {
+      ok: true,
+      cancelled: false,
+      delegated: true,
+      via: "mod-manager",
+      plan,
+      disabledIds: [],
+      reloaded: false,
+    };
+  }
+
+  if (plan.disableable.length === 0) {
+    if (plan.pendingReload.length > 0) {
+      const reloaded = await promptWorldReload(plan.pendingReload.length);
+      return {
+        ok: true,
+        cancelled: false,
+        delegated: false,
+        via: "cold-fish-fallback",
+        plan,
+        disabledIds: [],
+        reloaded,
+      };
+    }
+    if (plan.skipped.length > 0 && typeof ui !== "undefined") {
+      ui?.notifications?.warn?.(
+        localizeKey("COLDFISH.Offload.AllSkippedNotice", { count: plan.skipped.length }),
+      );
+    } else if (typeof ui !== "undefined") {
+      ui?.notifications?.info?.(localizeKey("COLDFISH.Offload.NothingToDisable"));
+    }
+    return {
+      ok: true,
+      cancelled: false,
+      delegated: false,
+      via: "cold-fish-fallback",
+      plan,
+      disabledIds: [],
+      reloaded: false,
+    };
+  }
+
+  const confirmed = await confirmModalDialog({
+    title: localizeKey("COLDFISH.Offload.Confirm.Title"),
+    content: buildFallbackOffloadConfirmContent(plan),
+    yesLabel: localizeKey("COLDFISH.Offload.Confirm.Yes"),
+    noLabel: localizeKey("COLDFISH.Offload.Confirm.No"),
+  });
+  if (!confirmed) {
+    return {
+      ok: false,
+      cancelled: true,
+      delegated: false,
+      via: "cold-fish-fallback",
+      plan,
+      disabledIds: [],
+      reloaded: false,
+    };
+  }
+
+  const { configuredMap } = collectInstalledModuleSnapshots();
+  const nextConfig = { ...configuredMap };
+  const disabledIds = plan.disableable.map(item => item.id);
+  for (const id of disabledIds) {
+    nextConfig[id] = false;
+  }
+
+  await game.settings?.set("core", "moduleConfiguration", nextConfig);
+  if (typeof ui !== "undefined") {
+    ui?.notifications?.info?.(localizeKey("COLDFISH.Offload.SavedNotice", { count: disabledIds.length }));
+  }
+  const reloaded = await promptWorldReload(disabledIds.length);
+  return {
+    ok: true,
+    cancelled: false,
+    delegated: false,
+    via: "cold-fish-fallback",
+    plan,
+    disabledIds,
+    reloaded,
+  };
+}
+
+/**
  * Open (or focus) the lightweight Cold Fish ApplicationV2 catalog browser and management UI.
  * @param {{ tab?: "catalog" | "manage" }} [options]
  * @returns {Promise<unknown>}
@@ -573,6 +917,10 @@ export async function openBrowser(options = {}) {
       getGlobalSearchPacks,
       setGlobalSearchPacks,
       getEcosystemStatus: () => ecosystemBridge.getStatusSummary(),
+      inspectSealedSourceModules,
+      disableSealedSourceModules,
+      hasModManagerApi: hasActiveModManagerApi,
+      promptWorldReload,
     });
     browserAppInstance = new ColdVaultBrowserApp();
   }
@@ -681,6 +1029,8 @@ export const api = {
   openPreview,
   planThaw,
   thawEntry,
+  inspectSealedSourceModules,
+  disableSealedSourceModules,
 };
 
 Hooks.once("init", () => {

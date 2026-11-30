@@ -6,6 +6,8 @@ import type {
   ColdEcosystemSyncSummary,
   ColdIndexEntry,
   ColdPreviewModel,
+  ColdSourceDisablePlan,
+  ColdSourceDisableResult,
   ColdVaultSealedState,
   LruCacheStats,
   ThawOptions,
@@ -82,6 +84,14 @@ export interface ColdFishModuleApi {
   ): Promise<unknown>;
   planThaw(uuid: string, options?: ThawOptions): Promise<ThawPlan>;
   thawEntry(uuid: string, options?: ThawOptions): Promise<ThawResult>;
+  inspectSealedSourceModules(options?: {
+    snapshotId?: string | null;
+    force?: boolean;
+  }): Promise<ColdSourceDisablePlan>;
+  disableSealedSourceModules(options?: {
+    snapshotId?: string | null;
+    preferFallback?: boolean;
+  }): Promise<ColdSourceDisableResult>;
 }
 
 export interface ColdWorldDocumentLike {
@@ -175,6 +185,16 @@ declare module "fvtt-types/configuration" {
           registerPublications?: (providerId: string, publications: TruesightPublicationInput[]) => void;
           unregisterPublications?: (providerId: string) => void;
         };
+      };
+    };
+    "mod-manager": {
+      api?: {
+        apiVersion?: number;
+        open?: (options?: {
+          filter?: string;
+          query?: string;
+          action?: "disable-cold-vault" | null;
+        }) => Promise<unknown>;
       };
     };
   }

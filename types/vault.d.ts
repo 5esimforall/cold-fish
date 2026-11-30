@@ -615,3 +615,49 @@ export interface ColdThawer {
   ): { uuid: string; id: string; document: unknown } | null;
   collectThawedSourceUuids(): Set<string>;
 }
+
+export interface ColdSourceModuleSnapshot {
+  id: string;
+  title?: string | null;
+  active?: boolean;
+  configured?: boolean;
+  mandatory?: boolean;
+  requires?: string[];
+}
+
+export interface ColdSourceDisableTarget {
+  id: string;
+  title: string;
+  packCount: number;
+  entryCount: number;
+}
+
+export type ColdSourceDisableSkipReason = "mandatory" | "requiredByMandatory" | "activeDependent";
+
+export interface ColdSourceDisableSkipped {
+  id: string;
+  title: string;
+  reason: ColdSourceDisableSkipReason;
+  blockers: Array<{ id: string; title: string }>;
+}
+
+export interface ColdSourceDisablePlan {
+  snapshotId: string | null;
+  totalSealed: number;
+  alreadyDisabledCount: number;
+  disableable: ColdSourceDisableTarget[];
+  skipped: ColdSourceDisableSkipped[];
+  pendingReload: ColdSourceDisableTarget[];
+  totalPacks: number;
+  totalEntries: number;
+}
+
+export interface ColdSourceDisableResult {
+  ok: boolean;
+  cancelled: boolean;
+  delegated: boolean;
+  via: "mod-manager" | "cold-fish-fallback";
+  plan: ColdSourceDisablePlan;
+  disabledIds: string[];
+  reloaded: boolean;
+}

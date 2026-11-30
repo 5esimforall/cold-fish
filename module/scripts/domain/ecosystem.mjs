@@ -7,6 +7,10 @@ import { parseCompendiumUuid } from "./closure.mjs";
  * @typedef {import('../../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry
  * @typedef {import('../../../types/vault.d.ts').ColdIndexEntryMeta} ColdIndexEntryMeta
  * @typedef {import('../../../types/vault.d.ts').ColdPackSummary} ColdPackSummary
+ * @typedef {import('../../../types/vault.d.ts').ColdSourceDisablePlan} ColdSourceDisablePlan
+ * @typedef {import('../../../types/vault.d.ts').ColdSourceDisableSkipped} ColdSourceDisableSkipped
+ * @typedef {import('../../../types/vault.d.ts').ColdSourceDisableTarget} ColdSourceDisableTarget
+ * @typedef {import('../../../types/vault.d.ts').ColdSourceModuleSnapshot} ColdSourceModuleSnapshot
  * @typedef {import('../../../types/vault.d.ts').ColdVaultSealedModule} ColdVaultSealedModule
  * @typedef {import('../../../types/vault.d.ts').ColdVaultSealedState} ColdVaultSealedState
  * @typedef {import('../../../types/vault.d.ts').TruesightPublicationInput} TruesightPublicationInput
@@ -682,4 +686,270 @@ export function isColdDropPayload(data, knownCollections) {
     docType,
     snapshotId: nonEmptyString(data.snapshotId) ?? null,
   };
+}
+
+/**
+ * Plan which currently enabled sealed source modules can be safely disabled without breaking mandatory
+ * or non-sealed active dependents. Used directly by Cold Fish's standalone offload fallback and summary UI.
+ *
+ * @param {ColdVaultSealedState | readonly ColdVaultSealedModule[] | null | undefined} sealedInput
+ * @param {Iterable<ColdSourceModuleSnapshot>} installedModules
+ * @param {{ snapshotId?: string | null, mandatoryRootIds?: Iterable<string> }} [options]
+ * @returns {ColdSourceDisablePlan}
+ */
+export function planColdSourceDisable(sealedInput, installedModules, options = {}) {
+  /** @type {string | null} */
+  let snapshotId = options?.snapshotId ?? null;
+  /** @type {ColdVaultSealedModule[]} */
+  let rawSealed = [];
+  if (Array.isArray(sealedInput)) {
+    rawSealed = sealedInput;
+  } else if (sealedInput && typeof sealedInput === "object") {
+    const sealedState = /** @type {ColdVaultSealedState} */ (sealedInput);
+    if (snapshotId === null && sealedState.snapshotId !== undefined) {
+      snapshotId = sealedState.snapshotId ?? null;
+    }
+    if (sealedState.active !== false && Array.isArray(sealedState.modules)) {
+      rawSealed = sealedState.modules;
+    }
+  }
+
+  /** @type {Map<string, ColdVaultSealedModule>} */
+  const sealedMap = new Map();
+  for (const item of rawSealed) {
+    const modId = nonEmptyString(item?.moduleId);
+    if (!modId) continue;
+    sealedMap.set(modId, {
+      moduleId: modId,
+      title: nonEmptyString(item?.title) ?? modId,
+      packCount: Math.max(0, Number(item?.packCount) || 0),
+      entryCount: Math.max(0, Number(item?.entryCount) || 0),
+      collections: Array.isArray(item?.collections) ? item.collections.map(String) : [],
+    });
+  }
+
+  /**
+   * @type {Map<string, {
+   *   id: string,
+   *   title: string,
+   *   active: boolean,
+   *   configured: boolean,
+   *   mandatory: boolean,
+   *   requires: string[],
+   * }>}
+   */
+  const installedMap = new Map();
+  for (const rawMod of installedModules ?? []) {
+    const modId = nonEmptyString(rawMod?.id);
+    if (!modId) continue;
+    const active = Boolean(rawMod.active);
+    const configured = typeof rawMod.configured === "boolean" ? rawMod.configured : active;
+    installedMap.set(modId, {
+      id: modId,
+      title: nonEmptyString(rawMod.title) ?? modId,
+      active,
+      configured,
+      mandatory: Boolean(rawMod.mandatory),
+      requires: Array.isArray(rawMod.requires) ? rawMod.requires.map(String) : [],
+    });
+  }
+
+  if (sealedMap.size === 0 || installedMap.size === 0) {
+    return {
+      snapshotId,
+      totalSealed: sealedMap.size,
+      alreadyDisabledCount: 0,
+      disableable: [],
+      skipped: [],
+      pendingReload: [],
+      totalPacks: 0,
+      totalEntries: 0,
+    };
+  }
+
+  /** @type {Set<string>} */
+  const directMandatory = new Set();
+  for (const rootId of options?.mandatoryRootIds ?? []) {
+    const normalized = nonEmptyString(rootId);
+    if (normalized) directMandatory.add(normalized);
+  }
+  for (const mod of installedMap.values()) {
+    if (mod.mandatory) directMandatory.add(mod.id);
+  }
+
+  /** @type {Set<string>} */
+  const mandatoryClosure = new Set(directMandatory);
+  const mandatoryQueue = [...directMandatory];
+  while (mandatoryQueue.length > 0) {
+    const cur = mandatoryQueue.shift();
+    if (!cur) continue;
+    const mod = installedMap.get(cur);
+    if (!mod) continue;
+    for (const reqId of mod.requires) {
+      if (!mandatoryClosure.has(reqId)) {
+        mandatoryClosure.add(reqId);
+        mandatoryQueue.push(reqId);
+      }
+    }
+  }
+
+  /** @type {Map<string, Set<string>>} */
+  const dependents = new Map();
+  for (const mod of installedMap.values()) {
+    for (const reqId of mod.requires) {
+      let bucket = dependents.get(reqId);
+      if (!bucket) {
+        bucket = new Set();
+        dependents.set(reqId, bucket);
+      }
+      bucket.add(mod.id);
+    }
+  }
+
+  const candidates = [...sealedMap.values()]
+    .filter(sealed => installedMap.has(sealed.moduleId))
+    .sort((a, b) => {
+      const titleA = installedMap.get(a.moduleId)?.title ?? a.title;
+      const titleB = installedMap.get(b.moduleId)?.title ?? b.title;
+      return titleA.localeCompare(titleB, undefined, { sensitivity: "base" });
+    });
+
+  let alreadyDisabledCount = 0;
+  /** @type {ColdSourceDisableTarget[]} */
+  const disableable = [];
+  /** @type {ColdSourceDisableSkipped[]} */
+  const skipped = [];
+  /** @type {ColdSourceDisableTarget[]} */
+  const pendingReload = [];
+
+  for (const sealed of candidates) {
+    const mod = installedMap.get(sealed.moduleId);
+    if (!mod) continue;
+
+    if (!mod.configured && !mod.active) {
+      alreadyDisabledCount += 1;
+      continue;
+    }
+
+    if (!mod.configured && mod.active) {
+      pendingReload.push({
+        id: mod.id,
+        title: mod.title,
+        packCount: sealed.packCount,
+        entryCount: sealed.entryCount,
+      });
+      continue;
+    }
+
+    if (directMandatory.has(mod.id)) {
+      skipped.push({
+        id: mod.id,
+        title: mod.title,
+        reason: "mandatory",
+        blockers: [],
+      });
+      continue;
+    }
+
+    const queue = [mod.id];
+    const seen = new Set([mod.id]);
+    /** @type {Map<string, { id: string, title: string }>} */
+    const mandatoryBlockers = new Map();
+    /** @type {Map<string, { id: string, title: string }>} */
+    const externalBlockers = new Map();
+
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (!current) continue;
+      for (const depId of dependents.get(current) ?? []) {
+        if (seen.has(depId)) continue;
+        seen.add(depId);
+        const dep = installedMap.get(depId);
+        if (!dep) continue;
+        const depMandatory = mandatoryClosure.has(dep.id);
+        if (!dep.configured && !depMandatory) continue;
+        if (depMandatory) {
+          mandatoryBlockers.set(dep.id, { id: dep.id, title: dep.title });
+        } else if (!sealedMap.has(dep.id)) {
+          externalBlockers.set(dep.id, { id: dep.id, title: dep.title });
+        }
+        queue.push(dep.id);
+      }
+    }
+
+    const sortBlockers = (/** @type {Map<string, { id: string, title: string }>} */ map) =>
+      [...map.values()].sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
+
+    if (mandatoryBlockers.size > 0) {
+      skipped.push({
+        id: mod.id,
+        title: mod.title,
+        reason: "requiredByMandatory",
+        blockers: sortBlockers(mandatoryBlockers),
+      });
+      continue;
+    }
+
+    if (mandatoryClosure.has(mod.id)) {
+      skipped.push({
+        id: mod.id,
+        title: mod.title,
+        reason: "mandatory",
+        blockers: [],
+      });
+      continue;
+    }
+
+    if (externalBlockers.size > 0) {
+      skipped.push({
+        id: mod.id,
+        title: mod.title,
+        reason: "activeDependent",
+        blockers: sortBlockers(externalBlockers),
+      });
+      continue;
+    }
+
+    disableable.push({
+      id: mod.id,
+      title: mod.title,
+      packCount: sealed.packCount,
+      entryCount: sealed.entryCount,
+    });
+  }
+
+  let totalPacks = 0;
+  let totalEntries = 0;
+  for (const target of disableable) {
+    totalPacks += target.packCount;
+    totalEntries += target.entryCount;
+  }
+
+  return {
+    snapshotId,
+    totalSealed: sealedMap.size,
+    alreadyDisabledCount,
+    disableable,
+    skipped,
+    pendingReload,
+    totalPacks,
+    totalEntries,
+  };
+}
+
+/**
+ * Format a skipped cold source module entry for confirmation dialogs and management UI.
+ * @param {ColdSourceDisableSkipped} item
+ * @param {(key: string, data?: Record<string, unknown>) => string} formatFn
+ * @returns {string}
+ */
+export function formatColdSourceSkipReason(item, formatFn) {
+  const blockers = item.blockers.map(b => b.title).join(", ");
+  if (item.reason === "mandatory") {
+    return formatFn("COLDFISH.Offload.SkippedMandatory", { title: item.title });
+  }
+  if (item.reason === "requiredByMandatory") {
+    return formatFn("COLDFISH.Offload.SkippedRequiredByMandatory", { title: item.title, blockers });
+  }
+  return formatFn("COLDFISH.Offload.SkippedDependent", { title: item.title, blockers });
 }

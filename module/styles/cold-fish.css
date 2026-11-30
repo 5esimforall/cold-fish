@@ -784,3 +784,67 @@
   min-width: 140px;
 }
 
+.cold-fish-browser-root .cf-offload-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  padding: 0.48rem 0.68rem;
+  border-radius: 6px;
+  border: 1px solid rgba(96, 150, 210, 0.44);
+  background: rgba(96, 150, 210, 0.14);
+}
+
+.cold-fish-browser-root .cf-offload-strip[hidden],
+.cold-fish-browser-root .cf-offload-panel[hidden] {
+  display: none;
+}
+
+.cold-fish-browser-root .cf-offload-strip-info {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex: 1 1 240px;
+  min-width: 0;
+  font-size: 0.86rem;
+}
+
+.cold-fish-browser-root .cf-offload-strip-info > i {
+  color: #7cc0ff;
+  flex: 0 0 auto;
+}
+
+.cold-fish-browser-root .cf-offload-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.cold-fish-browser-root .cf-offload-skipped-list {
+  max-height: 160px;
+  overflow-y: auto;
+  margin: 0;
+  padding-left: 1.2rem;
+  font-size: 0.82rem;
+  opacity: 0.88;
+}
+
+.cf-offload-confirm-list {
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 0.4rem 0;
+  padding-left: 1.25rem;
+}
+
+.cf-offload-confirm-subheading {
+  margin: 0.5rem 0 0.25rem;
+  font-weight: 600;
+}
+
+.cf-offload-confirm-hint {
+  margin: 0.45rem 0 0;
+  font-size: 0.84rem;
+  opacity: 0.82;
+}
+
