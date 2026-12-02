@@ -2,7 +2,7 @@
   "id": "cold-fish",
   "title": "Cold Fish",
   "description": "Foundry VTT 静态合集冷库管理器：离线封存低频静态合集、按需加载与回收正文分片、一键解冻并保持引用完整。 Compendium cold vault manager for Foundry VTT with shard LRU eviction and dependency-closure thawing.",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "compatibility": {
     "minimum": "13",
     "verified": "13.351",
@@ -20,7 +20,7 @@
   "bugs": "https://github.com/5esimforall/cold-fish/issues",
   "changelog": "https://github.com/5esimforall/cold-fish/releases",
   "manifest": "https://github.com/5esimforall/cold-fish/releases/latest/download/module.json",
-  "download": "https://github.com/5esimforall/cold-fish/releases/download/v0.1.4/cold-fish-v0.1.4.zip",
+  "download": "https://github.com/5esimforall/cold-fish/releases/download/v0.1.5/cold-fish-v0.1.5.zip",
   "esmodules": [
     "scripts/main.mjs"
   ],

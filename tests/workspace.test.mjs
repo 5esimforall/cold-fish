@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -28,9 +29,14 @@ test("module manifest, styles, and i18n language files match workspace contract"
   }
 });
 
-test("workspace fvtt-dev launcher discovers cold-fish module", async () => {
+test("workspace fvtt-dev launcher discovers cold-fish module", async t => {
   const workspaceRoot = resolve(root, "../..");
-  const fvttDev = await import(pathToFileURL(join(workspaceRoot, "tools/fvtt-dev.mjs")).href);
+  const launcherPath = join(workspaceRoot, "tools/fvtt-dev.mjs");
+  if (!existsSync(launcherPath)) {
+    t.skip("Standalone checkout without parent fvtt workspace");
+    return;
+  }
+  const fvttDev = await import(pathToFileURL(launcherPath).href);
   const discovered = fvttDev.discoverWorkspaceModules(workspaceRoot);
   const record = discovered.get("cold-fish");
   assert.ok(record, "Expected discoverWorkspaceModules to find cold-fish");
