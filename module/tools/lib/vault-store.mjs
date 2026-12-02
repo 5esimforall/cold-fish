@@ -3,8 +3,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { extractLiveCompendiumRefs, parseCompendiumUuid } from "../../module/scripts/domain/closure.mjs";
-import { extractCompactIndexMeta } from "../../module/scripts/domain/ecosystem.mjs";
+import { extractLiveCompendiumRefs, parseCompendiumUuid } from "../../scripts/domain/closure.mjs";
+import { extractCompactIndexMeta } from "../../scripts/domain/ecosystem.mjs";
 import {
   chooseShardBucketCount,
   isValidSnapshotId,
@@ -12,22 +12,22 @@ import {
   VAULT_SCHEMA_VERSION,
   validateVaultManifest,
   validateVaultRegistry,
-} from "../../module/scripts/domain/vault-contract.mjs";
+} from "../../scripts/domain/vault-contract.mjs";
 import { auditFoundryData } from "./auditor.mjs";
 import { applyBabeleTranslation, loadBabeleTranslations } from "./babele-merge.mjs";
 import { readCompendiumDocuments } from "./leveldb-reader.mjs";
 
 /**
- * @typedef {import('../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry
- * @typedef {import('../../types/vault.d.ts').ColdPackSummary} ColdPackSummary
- * @typedef {import('../../types/vault.d.ts').ColdShardPayload} ColdShardPayload
- * @typedef {import('../../types/vault.d.ts').VaultManifest} VaultManifest
- * @typedef {import('../../types/vault.d.ts').VaultPublicationRecord} VaultPublicationRecord
- * @typedef {import('../../types/vault.d.ts').VaultRegistry} VaultRegistry
- * @typedef {import('../../types/vault.d.ts').VaultRegistrySnapshotEntry} VaultRegistrySnapshotEntry
- * @typedef {import('../../types/vault.d.ts').VaultSnapshotInspectResult} VaultSnapshotInspectResult
- * @typedef {import('../../types/vault.d.ts').VaultSnapshotListItem} VaultSnapshotListItem
- * @typedef {import('../../types/vault.d.ts').VaultSnapshotListResult} VaultSnapshotListResult
+ * @typedef {import('../../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry
+ * @typedef {import('../../../types/vault.d.ts').ColdPackSummary} ColdPackSummary
+ * @typedef {import('../../../types/vault.d.ts').ColdShardPayload} ColdShardPayload
+ * @typedef {import('../../../types/vault.d.ts').VaultManifest} VaultManifest
+ * @typedef {import('../../../types/vault.d.ts').VaultPublicationRecord} VaultPublicationRecord
+ * @typedef {import('../../../types/vault.d.ts').VaultRegistry} VaultRegistry
+ * @typedef {import('../../../types/vault.d.ts').VaultRegistrySnapshotEntry} VaultRegistrySnapshotEntry
+ * @typedef {import('../../../types/vault.d.ts').VaultSnapshotInspectResult} VaultSnapshotInspectResult
+ * @typedef {import('../../../types/vault.d.ts').VaultSnapshotListItem} VaultSnapshotListItem
+ * @typedef {import('../../../types/vault.d.ts').VaultSnapshotListResult} VaultSnapshotListResult
  */
 
 const REGISTRY_FILE = "registry.json";
@@ -231,7 +231,7 @@ export async function buildVaultSnapshot(options) {
   const auditReport = await auditFoundryData({ dataRoot, worldId });
   const recordById = new Map(auditReport.modules.map(m => [m.moduleId, m]));
 
-  /** @type {import('../../types/vault.d.ts').ModuleAuditRecord[]} */
+  /** @type {import('../../../types/vault.d.ts').ModuleAuditRecord[]} */
   let selectedRecords = [];
   const uniqueModuleIds = [...new Set(moduleIds)];
   if (uniqueModuleIds.length > 0) {

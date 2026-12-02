@@ -12,7 +12,7 @@ import {
 } from "../module/scripts/domain/thaw-prepare.mjs";
 import { createColdThawer } from "../module/scripts/runtime/thawer.mjs";
 import { createVaultClient } from "../module/scripts/runtime/vault-loader.mjs";
-import { activateVaultSnapshot, buildVaultSnapshot } from "../tools/lib/vault-store.mjs";
+import { activateVaultSnapshot, buildVaultSnapshot } from "../module/tools/lib/vault-store.mjs";
 
 function encodeVarint(n) {
   const bytes = [];

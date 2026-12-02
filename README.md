@@ -2,15 +2,16 @@
 
 面向 Foundry V13 + `dnd5e` `5.3.x` 的静态合集冷库管理器：把低频使用的第三方只读合集离线封存为本地不可变冷快照并从世界热挂载中移出，运行期按需拉取正文分片、通过私有 LRU 缓存自动淘汰回收，并在确认取用时连同同包引用闭包一键解冻为标准原生世界文档。
 
-产品目标、工程路线与 Phase 0 实测数据分别见 [DESIGN.md](DESIGN.md)、[ROADMAP.md](ROADMAP.md) 与 [docs/probe-2026-11-29.md](docs/probe-2026-11-29.md)。
+产品目标、工程路线与 Phase 0 实测数据分别见 [DESIGN.md](DESIGN.md)、[ROADMAP.md](ROADMAP.md) 与 [docs/probe-2026-11-29.md](docs/probe-2026-11-29.md)；面向最终用户的安装步骤、离线建库流程与界面操作见 [module/README.md](module/README.md)。
 
 ## 目录结构
 
 | 路径 | 职责 |
 | --- | --- |
-| `module/` | Foundry V13 可安装模块源码（原生 ESM，零构建） |
+| `module/` | Foundry V13 可安装模块源码（原生 ESM，零构建，含用户文档 [module/README.md](module/README.md)） |
 | `module/scripts/domain/` | 纯领域逻辑（准入判定、LRU 分片缓存、同包引用闭包） |
-| `tools/` | 离线准入审计、冷快照构建、静态校验与打包脚本 |
+| `module/tools/` | 随发行包分发的离线准入审计与冷快照构建 CLI（零外部依赖，仅需 Node.js） |
+| `tools/` | 仓库维护脚本（静态校验、共享桥接同步与发行打包，不进入发行包） |
 | `types/` | TypeScript 声明契约（不进入发行包） |
 | `tests/` | `node --test` 单元测试与集成测试 |
 | `docs/` | 摸底报告与阶段实现记录 |
@@ -19,27 +20,18 @@
 ## 常用命令
 
 ```bash
-npm test
-npm run typecheck
-npm run check
-npm run package
-npm run vault -- --help
+pnpm test
+pnpm run typecheck
+pnpm run check
+pnpm run package
+pnpm run vault -- --help
 ```
 
-## 冷快照存放约定与 CLI 操作
+## 冷快照存放约定与 CLI 入口
 
 冷快照存放在模组目录之外的 Foundry 持久化数据路径，默认相对于 Foundry `Data/` 为 `cold-fish`（即 `Data/cold-fish/<snapshot-id>/`），使模组代码升级与冷快照数据生命周期完全分离；原第三方模组保留在 `Data/modules/` 并保持停用状态，直接由 Foundry 静态服务提供其原有图片与音频资源。
 
-准入审计与不可变冷快照的显式维护命令：
-
-```bash
-node tools/vault.mjs audit --data-root "<Foundry>/Data" --world "<worldId>"
-node tools/vault.mjs build --store "<Foundry>/Data/cold-fish" --id "<snapshot-id>" --data-root "<Foundry>/Data" --world "<worldId>" --tiers tier1,tier2
-node tools/vault.mjs list --store "<Foundry>/Data/cold-fish"
-node tools/vault.mjs inspect --store "<Foundry>/Data/cold-fish" --id "<snapshot-id>"
-node tools/vault.mjs activate --store "<Foundry>/Data/cold-fish" --id "<snapshot-id>"
-node tools/vault.mjs delete --store "<Foundry>/Data/cold-fish" --id "<snapshot-id>"
-```
+在项目仓库内开发时，通过 `pnpm run vault -- <子命令>` 或 `node module/tools/vault.mjs <子命令>` 调用离线 CLI；模块安装到 Foundry 后，最终用户在 `Data/modules/cold-fish/` 目录直接执行 `node tools/vault.mjs <子命令>`。完整命令示例与参数说明见 [module/README.md](module/README.md)。
 
 ## 隔离调试
 

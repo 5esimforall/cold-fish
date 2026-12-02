@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { auditFoundryData, classifyModuleScripts } from "../tools/lib/auditor.mjs";
+import { auditFoundryData, classifyModuleScripts } from "../module/tools/lib/auditor.mjs";
 
 function encodeVarint(n) {
   const bytes = [];

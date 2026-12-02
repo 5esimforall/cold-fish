@@ -1,6 +1,7 @@
 // @ts-check
 
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { auditFoundryData } from "./lib/auditor.mjs";
 import {
   activateVaultSnapshot,
@@ -11,6 +12,8 @@ import {
 } from "./lib/vault-store.mjs";
 
 const USAGE = `Cold Fish Vault CLI
+
+Run from the installed cold-fish module directory (or pass <moduleDir>/tools/vault.mjs to node):
 
 Usage:
   node tools/vault.mjs audit --data-root <FoundryData> --world <worldId> [--json]
@@ -238,7 +241,21 @@ export async function runVaultCli(argv, { stdout = msg => process.stdout.write(`
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/**
+ * Check whether this module was executed directly (resolving symlinks).
+ * @returns {boolean}
+ */
+function isCliEntrypoint() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return import.meta.url === pathToFileURL(entry).href;
+  }
+}
+
+if (isCliEntrypoint()) {
   runVaultCli(process.argv.slice(2)).then(
     code => {
       process.exitCode = code;

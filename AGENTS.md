@@ -7,8 +7,8 @@
 - [DESIGN.md](DESIGN.md)：产品愿景、冷热边界与成功标准。
 - [ROADMAP.md](ROADMAP.md)：工程基线、阶段路线（M0–M6）、验收门槛与暂缓项。
 - [docs/probe-2026-11-29.md](docs/probe-2026-11-29.md)：Phase 0 隔离摸底实测事实（30 个第三方内容模组分级、引用扫描、A/B/C 开世界耗时与 HTTP 资源探针）。
-- [README.md](README.md)：目录布局、开发验证命令与冷快照存放约定。
-- `module/`：Foundry V13 可安装源码（原生 ESM，零构建）；`tools/`：准入审计、冷快照构建与打包工具；`types/`：静态检查声明；`tests/`：测试套件。
+- [README.md](README.md)：仓库目录布局、开发验证命令与冷快照存放约定；用户安装与离线 CLI 手册见 [module/README.md](module/README.md)。
+- `module/`：Foundry V13 可安装源码（原生 ESM，零构建，内含 `module/tools/` 随包分发的离线 CLI）；`tools/`：仓库静态校验、共享桥接同步与打包维护脚本；`types/`：静态检查声明；`tests/`：测试套件。
 
 ## 语言与术语
 
@@ -21,7 +21,7 @@
 
 ## 工作原则
 
-- 严格保持“离线封存 CLI（`tools/`）/ 纯领域逻辑（`module/scripts/domain/`）/ Foundry 运行壳层（`module/scripts/`）”三层分离；纯领域模块不导入 Node 内置模块，也不直接访问 Foundry 全局状态。
+- 严格保持“离线封存 CLI（`module/tools/`）/ 纯领域逻辑（`module/scripts/domain/`）/ Foundry 运行壳层（`module/scripts/`）”三层分离；`module/scripts/` 不导入 `module/tools/` 或 Node 内置模块，纯领域模块不导入 Node 内置模块，也不直接访问 Foundry 全局状态。`tools/` 仅保留仓库检查、同步与打包等开发维护脚本。
 - 不修改 Foundry 服务端程序，不强行改写原生 `game.packs` 挂载，不把运行期热依赖或自定义 `documentTypes` 模组静默纳入冷迁。
 - 跑团期间正文分片缓存保持私有托管，不向外暴露长生命周期可变引用，确保 LRU 与空闲 TTL 回收可控；已解冻文档必须完全独立于 Cold Fish。
 

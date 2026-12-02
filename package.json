@@ -8,7 +8,7 @@
     "check": "node tools/check.mjs && tsc --noEmit",
     "sync:shared": "node tools/sync-shared.mjs",
     "package": "node tools/package.mjs",
-    "vault": "node tools/vault.mjs"
+    "vault": "node module/tools/vault.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

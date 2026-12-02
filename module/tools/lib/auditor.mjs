@@ -2,15 +2,15 @@
 
 import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { evaluateModuleAdmission, isProvenanceFieldPath } from "../../module/scripts/domain/admission.mjs";
-import { parseCompendiumUuid } from "../../module/scripts/domain/closure.mjs";
+import { evaluateModuleAdmission, isProvenanceFieldPath } from "../../scripts/domain/admission.mjs";
+import { parseCompendiumUuid } from "../../scripts/domain/closure.mjs";
 import { readLevelDb } from "./leveldb-reader.mjs";
 
 /**
- * @typedef {import('../../types/admission.d.ts').InboundRefEntry} InboundRefEntry
- * @typedef {import('../../types/admission.d.ts').ScriptClassification} ScriptClassification
- * @typedef {import('../../types/vault.d.ts').ModuleAuditRecord} ModuleAuditRecord
- * @typedef {import('../../types/vault.d.ts').VaultAuditReport} VaultAuditReport
+ * @typedef {import('../../../types/admission.d.ts').InboundRefEntry} InboundRefEntry
+ * @typedef {import('../../../types/admission.d.ts').ScriptClassification} ScriptClassification
+ * @typedef {import('../../../types/vault.d.ts').ModuleAuditRecord} ModuleAuditRecord
+ * @typedef {import('../../../types/vault.d.ts').VaultAuditReport} VaultAuditReport
  */
 
 const COMPENDIUM_RE = /Compendium\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*/g;

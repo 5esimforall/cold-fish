@@ -12,7 +12,7 @@ import {
   validateColdShardPayload,
 } from "../module/scripts/domain/vault-contract.mjs";
 import { createVaultClient } from "../module/scripts/runtime/vault-loader.mjs";
-import { activateVaultSnapshot, buildVaultSnapshot } from "../tools/lib/vault-store.mjs";
+import { activateVaultSnapshot, buildVaultSnapshot } from "../module/tools/lib/vault-store.mjs";
 
 function encodeVarint(n) {
   const bytes = [];

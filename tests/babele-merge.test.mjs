@@ -8,7 +8,7 @@ import {
   applyBabeleTranslation,
   loadBabeleTranslations,
   slugifyEnglishIdentifier,
-} from "../tools/lib/babele-merge.mjs";
+} from "../module/tools/lib/babele-merge.mjs";
 
 test("slugifyEnglishIdentifier preserves clean English slugs", () => {
   assert.equal(slugifyEnglishIdentifier("Sagittarian Vestments (Plate)"), "sagittarian-vestments-plate");

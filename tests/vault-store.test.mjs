@@ -13,7 +13,7 @@ import {
   inspectVaultSnapshot,
   listVaultSnapshots,
   readVaultRegistry,
-} from "../tools/lib/vault-store.mjs";
+} from "../module/tools/lib/vault-store.mjs";
 
 function encodeVarint(n) {
   const bytes = [];

@@ -13,7 +13,7 @@ import {
   readLogRecords,
   readSstableBuffer,
   readVarint,
-} from "../tools/lib/leveldb-reader.mjs";
+} from "../module/tools/lib/leveldb-reader.mjs";
 
 const LEVELDB_MAGIC = Buffer.from([0x57, 0xfb, 0x80, 0x8b, 0x24, 0x75, 0x47, 0xdb]);
 

@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { readModules, root } from "../tools/workspace.mjs";
+import { files, readModules, root } from "../tools/workspace.mjs";
 
 test("module manifest, styles, and i18n language files match workspace contract", async () => {
   const modules = await readModules();
@@ -386,5 +386,52 @@ test("disableSealedSourceModules delegates to Mod Manager when active and falls 
     globalThis.game = prevGame;
     globalThis.fetch = prevFetch;
     globalThis.foundry = prevFoundry;
+  }
+});
+
+function extractImportSpecifiers(source) {
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const specifiers = [];
+  const staticRe = /(?:^|\n)\s*(?:import|export)\s+(?:[^'"]*?\bfrom\s+)?["']([^"']+)["']/g;
+  const dynamicRe = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
+  for (const re of [staticRe, dynamicRe]) {
+    let match;
+    while ((match = re.exec(stripped)) !== null) {
+      specifiers.push(match[1]);
+    }
+  }
+  return { stripped, specifiers };
+}
+
+test("module runtime and domain scripts respect layer boundaries", async () => {
+  const scriptsRoot = join(root, "module", "scripts");
+  const domainRoot = join(scriptsRoot, "domain");
+
+  for await (const filePath of files(scriptsRoot)) {
+    if (!filePath.endsWith(".mjs")) continue;
+    const source = await readFile(filePath, "utf8");
+    const { stripped, specifiers } = extractImportSpecifiers(source);
+
+    for (const spec of specifiers) {
+      assert.ok(!spec.startsWith("node:"), `Forbidden node: import "${spec}" in ${filePath}`);
+      assert.ok(!/(?:^|\/)tools(?:\/|$)/.test(spec), `Forbidden tools/ import "${spec}" in ${filePath}`);
+      assert.ok(spec.startsWith("./") || spec.startsWith("../"), `Expected relative import "${spec}" in ${filePath}`);
+      const resolved = resolve(dirname(filePath), spec);
+      assert.ok(
+        resolved.startsWith(`${scriptsRoot}/`),
+        `Import "${spec}" escapes module/scripts boundary in ${filePath}`,
+      );
+    }
+
+    if (filePath.startsWith(`${domainRoot}/`)) {
+      for (const spec of specifiers) {
+        assert.ok(!/(?:^|\/)runtime(?:\/|$)/.test(spec), `Domain module cannot import runtime "${spec}" in ${filePath}`);
+      }
+      assert.equal(
+        /\b(?:game|Hooks|CONFIG|foundry|canvas|ui)\b/.test(stripped),
+        false,
+        `Domain module cannot access Foundry globals in ${filePath}`,
+      );
+    }
   }
 });
