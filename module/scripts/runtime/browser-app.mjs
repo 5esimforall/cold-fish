@@ -65,6 +65,30 @@ function el(tag, text = null, cls = null) {
 }
 
 /**
+ * Safely read numeric scrollTop across real DOM and test mock elements.
+ * @param {unknown} node
+ * @returns {number}
+ */
+function readScrollTop(node) {
+  const candidate = /** @type {{ scrollTop?: unknown } | null} */ (node);
+  return candidate && typeof candidate.scrollTop === "number" && Number.isFinite(candidate.scrollTop)
+    ? candidate.scrollTop
+    : 0;
+}
+
+/**
+ * Safely restore numeric scrollTop across real DOM and test mock elements.
+ * @param {unknown} node
+ * @param {number} value
+ */
+function writeScrollTop(node, value) {
+  const candidate = /** @type {{ scrollTop?: unknown } | null} */ (node);
+  if (candidate && typeof candidate.scrollTop === "number") {
+    candidate.scrollTop = Math.max(0, value);
+  }
+}
+
+/**
  * @param {number} bytes
  * @returns {string}
  */
@@ -445,8 +469,26 @@ export function createColdVaultBrowserAppClass(deps) {
       let dirtyWhitelist = false;
       let whitelistQuery = "";
       let busyWhitelist = false;
+      let savedCatalogScrollTop = 0;
+      let savedManageScrollTop = 0;
+      let savedWhitelistScrollTop = 0;
+      /** @type {HTMLElement | null} */
+      let currentWhitelistListEl = null;
 
       root.append(headerBar, bannerHost, catalogPane, managePane);
+
+      /**
+       * Preserve manage pane scroll across in-place section re-renders.
+       * @param {() => void} fn
+       */
+      const withPreservedManageScroll = fn => {
+        const prevManageTop = managePane.hidden ? savedManageScrollTop : readScrollTop(managePane);
+        fn();
+        savedManageScrollTop = prevManageTop;
+        if (!managePane.hidden) {
+          writeScrollTop(managePane, prevManageTop);
+        }
+      };
 
       const renderBanner = () => {
         bannerHost.replaceChildren();
@@ -467,7 +509,7 @@ export function createColdVaultBrowserAppClass(deps) {
         });
       };
 
-      const renderTelemetry = () => {
+      const renderTelemetry = () => withPreservedManageScroll(() => {
         renderHeaderSummary();
         telemetrySection.replaceChildren();
 
@@ -558,9 +600,9 @@ export function createColdVaultBrowserAppClass(deps) {
           metricsGrid.append(card);
         }
         telemetrySection.append(metricsGrid);
-      };
+      });
 
-      const renderSnapshotsPanel = () => {
+      const renderSnapshotsPanel = () => withPreservedManageScroll(() => {
         snapshotsSection.replaceChildren();
         const settings = getSettings();
         const isGM = Boolean(getUser()?.isGM);
@@ -704,9 +746,13 @@ export function createColdVaultBrowserAppClass(deps) {
           list.append(card);
         }
         snapshotsSection.append(list);
-      };
+      });
 
-      const renderEcosystemPanel = () => {
+      const renderEcosystemPanel = () => withPreservedManageScroll(() => {
+        const prevWhitelistTop =
+          currentWhitelistListEl && !managePane.hidden
+            ? readScrollTop(currentWhitelistListEl)
+            : savedWhitelistScrollTop;
         ecosystemSection.replaceChildren();
         const isGM = Boolean(getUser()?.isGM);
         const canEditWhitelist = isGM && typeof setGlobalSearchPacks === "function";
@@ -800,6 +846,7 @@ export function createColdVaultBrowserAppClass(deps) {
         ecosystemSection.append(el("div", t("COLDFISH.Browser.GlobalSearch.Hint"), "cf-submeta"));
 
         if (!currentManifest) {
+          currentWhitelistListEl = null;
           ecosystemSection.append(el("p", t("COLDFISH.Browser.GlobalSearch.NoManifest"), "cf-muted"));
           return;
         }
@@ -819,6 +866,7 @@ export function createColdVaultBrowserAppClass(deps) {
         ecosystemSection.append(summaryLine);
 
         if (!canEditWhitelist) {
+          currentWhitelistListEl = null;
           ecosystemSection.append(
             el(
               "div",
@@ -848,6 +896,7 @@ export function createColdVaultBrowserAppClass(deps) {
         ecosystemSection.append(filterWrap);
 
         const listContainer = el("div", null, "cf-whitelist-list");
+        currentWhitelistListEl = listContainer;
         const renderWhitelistPacks = () => {
           listContainer.replaceChildren();
           const query = whitelistQuery.trim().toLowerCase();
@@ -930,13 +979,17 @@ export function createColdVaultBrowserAppClass(deps) {
 
         whitelistSearchInput.addEventListener("input", () => {
           whitelistQuery = whitelistSearchInput.value;
+          savedWhitelistScrollTop = 0;
           renderWhitelistPacks();
+          writeScrollTop(listContainer, 0);
         });
 
         renderWhitelistPacks();
         ecosystemSection.append(listContainer);
+        savedWhitelistScrollTop = prevWhitelistTop;
+        writeScrollTop(listContainer, prevWhitelistTop);
         void getEcosystemStatus;
-      };
+      });
 
       const populateSelectOptions = () => {
         const modVal = this._filter.moduleId ?? "";
@@ -993,11 +1046,46 @@ export function createColdVaultBrowserAppClass(deps) {
         searchInput.value = this._filter.text ?? "";
       };
 
-      const renderCatalogRows = async () => {
+      /**
+       * @param {{ preserveScroll?: boolean }} [options]
+       */
+      const renderCatalogRows = async ({ preserveScroll = false } = {}) => {
         if (this._disposed) return;
         const reqId = ++catalogReqSeq;
+        /** @type {{ uuid: string, action: string } | null} */
+        let focusedControl = null;
+        if (preserveScroll && typeof document !== "undefined" && document.activeElement) {
+          const active = /** @type {any} */ (document.activeElement);
+          const action = active?.getAttribute?.("data-action");
+          if (action) {
+            let cur = active.parentNode ?? null;
+            while (cur && cur !== listHost) {
+              const rowUuid = cur.getAttribute?.("data-uuid");
+              if (rowUuid) {
+                if (cur.parentNode === listHost || (typeof listHost.contains === "function" && listHost.contains(cur))) {
+                  focusedControl = { uuid: String(rowUuid), action: String(action) };
+                }
+                break;
+              }
+              cur = cur.parentNode ?? null;
+            }
+          }
+        }
+        const initialScrollTop = preserveScroll
+          ? catalogPane.hidden
+            ? savedCatalogScrollTop
+            : readScrollTop(listHost)
+          : 0;
+        const applyCatalogScroll = (/** @type {number} */ scrollTop) => {
+          savedCatalogScrollTop = scrollTop;
+          if (!catalogPane.hidden) {
+            writeScrollTop(listHost, scrollTop);
+          }
+        };
+
         if (!resolvedSnapshotId) {
           listHost.replaceChildren(el("div", t("COLDFISH.Error.NoActiveSnapshot"), "cf-banner"));
+          applyCatalogScroll(initialScrollTop);
           countLine.textContent = "";
           pageInfo.textContent = "0 / 0";
           prevBtn.disabled = true;
@@ -1020,14 +1108,21 @@ export function createColdVaultBrowserAppClass(deps) {
           if (this._page >= totalPages) {
             this._page = Math.max(0, totalPages - 1);
             if (result.total > 0) {
-              await renderCatalogRows();
+              await renderCatalogRows({ preserveScroll: false });
               return;
             }
           }
 
+          const targetScrollTop = preserveScroll
+            ? catalogPane.hidden
+              ? savedCatalogScrollTop
+              : readScrollTop(listHost)
+            : 0;
+
           if (result.total === 0) {
             countLine.textContent = tf("COLDFISH.Browser.CountSummaryZero", { snapshot: resolvedSnapshotId });
             listHost.replaceChildren(el("div", t("COLDFISH.Browser.NoMatches"), "cf-banner"));
+            applyCatalogScroll(targetScrollTop);
           } else {
             const from = this._page * PAGE_SIZE + 1;
             const to = Math.min(result.total, from + result.entries.length - 1);
@@ -1153,7 +1248,7 @@ export function createColdVaultBrowserAppClass(deps) {
               thawBtn.addEventListener("click", async () => {
                 if (!permitted || busyThawUuid || this._disposed) return;
                 busyThawUuid = entry.uuid;
-                await renderCatalogRows();
+                await renderCatalogRows({ preserveScroll: true });
                 if (this._disposed) {
                   busyThawUuid = null;
                   return;
@@ -1181,7 +1276,7 @@ export function createColdVaultBrowserAppClass(deps) {
                 } finally {
                   busyThawUuid = null;
                   if (!this._disposed) {
-                    await renderCatalogRows();
+                    await renderCatalogRows({ preserveScroll: true });
                     if (!this._disposed) {
                       renderTelemetry();
                     }
@@ -1192,6 +1287,16 @@ export function createColdVaultBrowserAppClass(deps) {
               row.append(actionsCol);
               listHost.append(row);
             }
+            applyCatalogScroll(targetScrollTop);
+            if (focusedControl) {
+              const matchingRow = Array.from(listHost.children ?? []).find(
+                child => child.getAttribute?.("data-uuid") === focusedControl.uuid,
+              );
+              const matchingBtn = /** @type {HTMLElement | undefined} */ (
+                matchingRow?.querySelector?.(`[data-action="${focusedControl.action}"]`) ?? undefined
+              );
+              matchingBtn?.focus?.({ preventScroll: true });
+            }
           }
 
           pageInfo.textContent = `${this._page + 1} / ${totalPages}`;
@@ -1201,6 +1306,7 @@ export function createColdVaultBrowserAppClass(deps) {
           if (this._disposed || reqId !== catalogReqSeq) return;
           const msg = err instanceof Error ? err.message : String(err);
           listHost.replaceChildren(el("div", msg, "cf-banner cf-banner-error"));
+          applyCatalogScroll(initialScrollTop);
         }
       };
 
@@ -1322,6 +1428,15 @@ export function createColdVaultBrowserAppClass(deps) {
       };
 
       const applyTab = (/** @type {"catalog" | "manage"} */ tab) => {
+        if (!catalogPane.hidden) {
+          savedCatalogScrollTop = readScrollTop(listHost);
+        }
+        if (!managePane.hidden) {
+          savedManageScrollTop = readScrollTop(managePane);
+          if (currentWhitelistListEl) {
+            savedWhitelistScrollTop = readScrollTop(currentWhitelistListEl);
+          }
+        }
         this._activeTab = tab;
         const isCatalog = tab === "catalog";
         catalogTabBtn.classList.toggle("is-active", isCatalog);
@@ -1330,11 +1445,17 @@ export function createColdVaultBrowserAppClass(deps) {
         manageTabBtn.setAttribute("aria-pressed", String(!isCatalog));
         catalogPane.hidden = !isCatalog;
         managePane.hidden = isCatalog;
-        if (!isCatalog) {
+        if (isCatalog) {
+          writeScrollTop(listHost, savedCatalogScrollTop);
+        } else {
           renderOffloadViews();
           renderTelemetry();
           renderEcosystemPanel();
           renderSnapshotsPanel();
+          writeScrollTop(managePane, savedManageScrollTop);
+          if (currentWhitelistListEl) {
+            writeScrollTop(currentWhitelistListEl, savedWhitelistScrollTop);
+          }
         }
       };
 
@@ -1390,7 +1511,7 @@ export function createColdVaultBrowserAppClass(deps) {
         return null;
       };
 
-      const renderOffloadViews = () => {
+      const renderOffloadViews = () => withPreservedManageScroll(() => {
         const isGM = Boolean(getUser()?.isGM);
         const plan = currentOffloadPlan;
 
@@ -1489,7 +1610,7 @@ export function createColdVaultBrowserAppClass(deps) {
           }
           offloadSection.append(skippedList);
         }
-      };
+      });
 
       const refreshOffloadStatus = async () => {
         if (this._disposed) return;
@@ -1520,7 +1641,7 @@ export function createColdVaultBrowserAppClass(deps) {
       this._refreshWorldThawedImpl = async () => {
         if (this._disposed) return;
         thawedUuids = collectThawedSourceUuids();
-        await renderCatalogRows();
+        await renderCatalogRows({ preserveScroll: true });
       };
 
       catalogTabBtn.addEventListener("click", () => applyTab("catalog"));

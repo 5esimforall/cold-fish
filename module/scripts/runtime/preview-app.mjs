@@ -257,6 +257,8 @@ export function createColdPreviewAppClass(deps) {
       super(options);
       /** @type {ColdPreviewModel | null} */
       this._model = null;
+      /** @type {string | null} */
+      this._renderedKey = null;
       /** @type {{ fromCache: boolean, shardBytes: number, cached: boolean, snapshotId: string | null } | null} */
       this._meta = null;
       /** @type {string | null} */
@@ -915,6 +917,7 @@ export function createColdPreviewAppClass(deps) {
         root.append(el("div", t("COLDFISH.Preview.Loading"), "cf-banner"));
         return root;
       }
+      root.setAttribute("data-cf-preview-key", `${model.snapshotId}:${model.uuid}`);
 
       const toolbar = el("div", null, "cf-toolbar");
       if (this._history.length > 0) {
@@ -1130,7 +1133,19 @@ export function createColdPreviewAppClass(deps) {
      * @param {HTMLElement} content
      */
     _replaceHTML(result, content) {
+      const prevRoot = /** @type {(HTMLElement & { scrollTop?: number }) | null} */ (content.children?.[0] ?? null);
+      const prevKey = prevRoot?.getAttribute?.("data-cf-preview-key") ?? this._renderedKey;
+      const nextKey = result?.getAttribute?.("data-cf-preview-key") ?? null;
+      const prevScrollTop =
+        prevRoot && prevKey && prevKey === nextKey && typeof prevRoot.scrollTop === "number" && Number.isFinite(prevRoot.scrollTop)
+          ? prevRoot.scrollTop
+          : 0;
       content.replaceChildren(result);
+      const nextRoot = /** @type {HTMLElement & { scrollTop?: number }} */ (result);
+      if (nextRoot && typeof nextRoot.scrollTop === "number") {
+        nextRoot.scrollTop = Math.max(0, prevScrollTop);
+      }
+      this._renderedKey = nextKey;
     }
 
     /**
@@ -1157,6 +1172,7 @@ export function createColdPreviewAppClass(deps) {
       super._onClose?.(options);
       this._requestSeq += 1;
       this._model = null;
+      this._renderedKey = null;
       this._meta = null;
       this._activePageId = null;
       this._sceneView = "hero";

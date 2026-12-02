@@ -1371,3 +1371,257 @@ test("ColdVaultBrowserApp renders offload strip/panel, delegates when Mod Manage
     globalThis.game = prevGame;
   }
 });
+
+test("ColdVaultBrowserApp and ColdPreviewApp preserve scroll positions on in-place actions and tab roundtrips", async () => {
+  const { FakeApplicationV2, FakeDOMParser, MockElement } = createMockDomEnv();
+  const prevDoc = globalThis.document;
+  const prevFoundry = globalThis.foundry;
+  const prevHooks = globalThis.Hooks;
+  const prevGame = globalThis.game;
+  const prevDOMParser = globalThis.DOMParser;
+
+  const hooks = new Map();
+  let nextHookId = 1;
+  /** @param {string} tag */
+  const createEl = tag => {
+    const node = new MockElement(tag);
+    /** @type {any} */ (node).scrollTop = 0;
+    return node;
+  };
+  globalThis.document = { createElement: createEl };
+  globalThis.DOMParser = FakeDOMParser;
+  globalThis.foundry = {
+    applications: { api: { ApplicationV2: FakeApplicationV2 } },
+    utils: { cleanHTML: html => html },
+  };
+  globalThis.Hooks = {
+    on(name, fn) {
+      const id = nextHookId++;
+      const list = hooks.get(name) ?? [];
+      list.push({ id, fn });
+      hooks.set(name, list);
+      return id;
+    },
+    off(name, id) {
+      const list = hooks.get(name) ?? [];
+      hooks.set(name, list.filter(entry => entry.id !== id));
+    },
+    callAll(name, ...args) {
+      for (const entry of hooks.get(name) ?? []) entry.fn(...args);
+      return true;
+    },
+  };
+  globalThis.game = {
+    modules: new Map([["m1", { active: true }]]),
+  };
+
+  try {
+    const entries = Array.from({ length: 65 }, (_, i) => ({
+      uuid: `Compendium.m1.items.Item.it${i}`,
+      collection: "m1.items",
+      moduleId: "m1",
+      packName: "items",
+      documentType: "Item",
+      id: `it${i}`,
+      name: `Frost Item ${i}`,
+      originalName: null,
+      img: null,
+      shardPath: "shards/m1.items/00.json",
+      deps: [],
+    }));
+    const thawedSet = new Set();
+    let globalPacks = [];
+
+    const BrowserApp = createColdVaultBrowserAppClass({
+      resolveActiveSnapshot: async () => ({ storePath: "cold-fish", snapshotId: "snap-1" }),
+      getSettings: () => ({
+        vaultStorePath: "cold-fish",
+        activeSnapshotId: "snap-1",
+        cacheBudgetMb: 24,
+        cacheIdleMinutes: 15,
+        allowPlayerBrowse: true,
+      }),
+      listSnapshots: async () => ({
+        ok: true,
+        storePath: "cold-fish",
+        registry: {
+          schemaVersion: 1,
+          activeSnapshotId: "snap-1",
+          updatedAt: "2026-11-29T06:00:00.000Z",
+          snapshots: [
+            {
+              snapshotId: "snap-1",
+              builtAt: "2026-11-29T06:00:00.000Z",
+              contentHash: "a".repeat(64),
+              moduleCount: 1,
+              packCount: 1,
+              totalEntries: entries.length,
+              translatedEntries: 0,
+              shardCount: 1,
+              tiers: ["tier1"],
+            },
+          ],
+        },
+      }),
+      activateSnapshot: async () => ({ snapshotId: "snap-1" }),
+      getManifest: async () => ({
+        schemaVersion: 1,
+        snapshotId: "snap-1",
+        contentHash: "a".repeat(64),
+        builtAt: "2026-11-29T06:00:00.000Z",
+        createdAt: "2026-11-29T06:00:00.000Z",
+        tiers: ["tier1"],
+        includedModules: ["m1"],
+        packs: [
+          {
+            moduleId: "m1",
+            packName: "items",
+            collection: "m1.items",
+            documentType: "Item",
+            label: "Items",
+            entryCount: entries.length,
+            shardFiles: ["shards/m1.items/00.json"],
+            sourceBytes: 100,
+          },
+        ],
+        totalEntries: entries.length,
+        translatedEntries: 0,
+        shardCount: 1,
+        indexPath: "index/catalog.json",
+        depsPath: "index/deps.json",
+        auditPath: "index/audit.json",
+        sourceDigests: {},
+      }),
+      getCatalogFacets: async () => ({
+        modules: ["m1"],
+        collections: ["m1.items"],
+        documentTypes: ["Item"],
+      }),
+      searchCatalog: async ({ offset = 0, limit = 50 }) => ({
+        total: entries.length,
+        entries: entries.slice(offset, offset + limit),
+      }),
+      openPreview: async () => {},
+      thawEntry: async uuid => {
+        thawedSet.add(uuid);
+        return {
+          snapshotId: "snap-1",
+          rootSourceUuid: uuid,
+          rootWorldUuid: `Item.w_${uuid}`,
+          rootDocument: {},
+          documents: [],
+          createdCount: 1,
+          reusedCount: 0,
+          cyclePatchedCount: 0,
+          externalUuids: [],
+          missing: [],
+          warnings: [],
+        };
+      },
+      findExistingWorldDocument: () => null,
+      collectThawedSourceUuids: () => new Set(thawedSet),
+      canThawDocumentType: () => true,
+      getCacheStats: () => ({ ...DEFAULT_CACHE_STATS }),
+      pruneCache: () => 0,
+      clearShardCache: () => {},
+      getGlobalSearchPacks: () => globalPacks,
+      setGlobalSearchPacks: async next => {
+        globalPacks = [...next];
+        return globalPacks;
+      },
+      getUser: () => ({ id: "gm", isGM: true }),
+      localize: key => key,
+      format: (key, data = {}) => `${key}:${JSON.stringify(data)}`,
+      notify() {},
+    });
+
+    const browser = new BrowserApp();
+    await browser.render(true);
+
+    const listHost = browser.element.querySelector(".cf-catalog-list");
+    const managePane = browser.element.querySelector(".cf-manage-pane");
+    const origListReplace = listHost.replaceChildren.bind(listHost);
+    listHost.replaceChildren = (...nodes) => {
+      listHost.scrollTop = 0;
+      return origListReplace(...nodes);
+    };
+
+    // Thaw click preserves catalog list scroll across both loading and completion rebuilds.
+    listHost.scrollTop = 260;
+    const firstThawBtn = listHost.querySelector("[data-action='thaw']");
+    await firstThawBtn.trigger("click");
+    assert.equal(listHost.scrollTop, 260);
+
+    // Live world doc hook refresh preserves catalog scroll.
+    globalThis.Hooks.callAll("createItem", {});
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(listHost.scrollTop, 260);
+
+    // Switching Catalog -> Manage -> Catalog preserves both panes and nested whitelist list scroll.
+    await browser.element.querySelector("[data-tab='manage']").trigger("click");
+    managePane.scrollTop = 180;
+    const whitelistBefore = managePane.querySelector(".cf-whitelist-list");
+    whitelistBefore.scrollTop = 90;
+
+    // Manage actions re-render manage sections without resetting managePane or whitelist scroll.
+    await managePane.querySelector("[data-action='refresh-stats']").trigger("click");
+    assert.equal(managePane.scrollTop, 180);
+    await managePane.querySelector("[data-action='apply-global-search']").trigger("click");
+    assert.equal(managePane.scrollTop, 180);
+    assert.equal(managePane.querySelector(".cf-whitelist-list").scrollTop, 90);
+
+    await browser.element.querySelector("[data-tab='catalog']").trigger("click");
+    assert.equal(listHost.scrollTop, 260);
+    await browser.element.querySelector("[data-tab='manage']").trigger("click");
+    assert.equal(managePane.scrollTop, 180);
+    assert.equal(managePane.querySelector(".cf-whitelist-list").scrollTop, 90);
+
+    // Changing catalog page or filter resets catalog list scroll to 0.
+    await browser.element.querySelector("[data-tab='catalog']").trigger("click");
+    assert.equal(listHost.scrollTop, 260);
+    await browser.element.querySelector("[data-action='next-page']").trigger("click");
+    assert.equal(listHost.scrollTop, 0);
+    await browser.close();
+
+    // PreviewApp preserves scroll on same-item Thaw re-render, and resets when navigating to another UUID.
+    const PreviewApp = createColdPreviewAppClass({
+      loadPreview: async uuid => ({
+        model: makeItemModel(uuid, uuid.endsWith("A") ? "Sword A" : "Shield B"),
+        read: { fromCache: false, shardBytes: 50, cached: true },
+      }),
+      lookupCatalogEntry: async () => null,
+      getCacheStats: () => DEFAULT_CACHE_STATS,
+      canThawDocumentType: () => true,
+      onThaw: async uuid => ({
+        snapshotId: "snap-1",
+        rootSourceUuid: uuid,
+        rootWorldUuid: "Item.wA",
+        rootDocument: {},
+        documents: [],
+        createdCount: 1,
+        reusedCount: 0,
+        cyclePatchedCount: 0,
+        externalUuids: [],
+        missing: [],
+        warnings: [],
+      }),
+      notify() {},
+    });
+    const preview = new PreviewApp();
+    await preview.showUuid("Compendium.m1.items.Item.A");
+    const rootBeforeThaw = preview.element.querySelector(".cold-fish-preview-root");
+    rootBeforeThaw.scrollTop = 190;
+    await rootBeforeThaw.querySelector("[data-action='thaw']").trigger("click");
+    assert.equal(preview.element.querySelector(".cold-fish-preview-root").scrollTop, 190);
+
+    await preview.showUuid("Compendium.m1.items.Item.B");
+    assert.equal(preview.element.querySelector(".cold-fish-preview-root").scrollTop, 0);
+    await preview.close();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.foundry = prevFoundry;
+    globalThis.Hooks = prevHooks;
+    globalThis.game = prevGame;
+    globalThis.DOMParser = prevDOMParser;
+  }
+});
