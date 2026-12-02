@@ -848,3 +848,171 @@
   opacity: 0.82;
 }
 
+.cold-fish-browser-root .cf-snapshot-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.cold-fish-browser-root .cf-empty-cta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.55rem;
+}
+
+.cold-fish-browser-root .cf-seal-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.cold-fish-browser-root .cf-seal-toolbar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cold-fish-browser-root .cf-seal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  min-width: 180px;
+  flex: 1 1 200px;
+}
+
+.cold-fish-browser-root .cf-seal-field-label {
+  font-size: 0.78rem;
+  opacity: 0.8;
+}
+
+.cold-fish-browser-root .cf-seal-snapshot-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.cold-fish-browser-root .cf-seal-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.55rem 0.68rem;
+  border-radius: 6px;
+  border: 1px solid rgba(96, 150, 210, 0.4);
+  background: rgba(96, 150, 210, 0.12);
+}
+
+.cold-fish-browser-root .cf-seal-progress[hidden] {
+  display: none;
+}
+
+.cold-fish-browser-root .cf-seal-progress-label {
+  font-size: 0.82rem;
+  opacity: 0.9;
+  word-break: break-word;
+}
+
+.cold-fish-browser-root .cf-seal-post-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cold-fish-browser-root .cf-seal-filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.cold-fish-browser-root .cf-seal-filter-input {
+  flex: 1 1 200px;
+  min-width: 150px;
+}
+
+.cold-fish-browser-root .cf-seal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 0.2rem;
+}
+
+.cold-fish-browser-root .cf-seal-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.cold-fish-browser-root .cf-seal-group-title {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 700;
+  opacity: 0.9;
+}
+
+.cold-fish-browser-root .cf-seal-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.5rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.24);
+  background: rgba(128, 128, 128, 0.06);
+  cursor: pointer;
+}
+
+.cold-fish-browser-root .cf-seal-row.is-disabled,
+.cold-fish-browser-root .cf-seal-row.is-blocked {
+  opacity: 0.78;
+  cursor: default;
+}
+
+.cold-fish-browser-root .cf-seal-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.cold-fish-browser-root .cf-seal-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.cold-fish-browser-root .cf-seal-warning {
+  font-size: 0.8rem;
+  color: #f0b860;
+}
+
+.cold-fish-browser-root .cf-seal-blocker {
+  font-size: 0.8rem;
+  color: #f08888;
+}
+
+.cold-fish-browser-root .cf-seal-warnings-box {
+  padding: 0.45rem 0.65rem;
+  border-radius: 5px;
+  border: 1px solid rgba(220, 165, 65, 0.42);
+  background: rgba(220, 165, 65, 0.12);
+  font-size: 0.82rem;
+}
+
+@container (max-width: 600px) {
+  .cold-fish-browser-root .cf-seal-toolbar,
+  .cold-fish-browser-root .cf-seal-post-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+

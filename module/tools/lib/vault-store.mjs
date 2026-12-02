@@ -3,12 +3,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { extractLiveCompendiumRefs, parseCompendiumUuid } from "../../scripts/domain/closure.mjs";
-import { extractCompactIndexMeta } from "../../scripts/domain/ecosystem.mjs";
 import {
-  chooseShardBucketCount,
+  assembleSnapshotArtifacts,
+  extractModulePublications,
+} from "../../scripts/domain/seal-builder.mjs";
+import {
   isValidSnapshotId,
-  shardBucketForKey,
   VAULT_SCHEMA_VERSION,
   validateVaultManifest,
   validateVaultRegistry,
@@ -18,9 +18,6 @@ import { applyBabeleTranslation, loadBabeleTranslations } from "./babele-merge.m
 import { readCompendiumDocuments } from "./leveldb-reader.mjs";
 
 /**
- * @typedef {import('../../../types/vault.d.ts').ColdIndexEntry} ColdIndexEntry
- * @typedef {import('../../../types/vault.d.ts').ColdPackSummary} ColdPackSummary
- * @typedef {import('../../../types/vault.d.ts').ColdShardPayload} ColdShardPayload
  * @typedef {import('../../../types/vault.d.ts').VaultManifest} VaultManifest
  * @typedef {import('../../../types/vault.d.ts').VaultPublicationRecord} VaultPublicationRecord
  * @typedef {import('../../../types/vault.d.ts').VaultRegistry} VaultRegistry
@@ -80,98 +77,6 @@ async function computeModuleSourceDigest(moduleDir, packs) {
     }
   }
   return hash.digest("hex");
-}
-
-/**
- * @param {Record<string, any>} docData
- * @returns {string | null}
- */
-function pickDocumentImage(docData) {
-  if (typeof docData.img === "string" && docData.img.trim()) return docData.img.trim();
-  if (typeof docData.thumb === "string" && docData.thumb.trim()) return docData.thumb.trim();
-  if (typeof docData.background?.src === "string" && docData.background.src.trim()) return docData.background.src.trim();
-  return null;
-}
-
-/**
- * Extract, normalize to canonical 5-segment form, deduplicate, and sort intra-module dependencies
- * from a post-Babele-merge document.
- * @param {{
- *   uuid: string,
- *   moduleId: string,
- *   documentType: string,
- *   docData: Record<string, any>,
- *   collectionToDocType: ReadonlyMap<string, string>,
- *   journalIdToCanonicalUuid: ReadonlyMap<string, string>,
- * }} params
- * @returns {string[]}
- */
-function extractIntraModuleDeps({
-  uuid,
-  moduleId,
-  documentType,
-  docData,
-  collectionToDocType,
-  journalIdToCanonicalUuid,
-}) {
-  /** @type {string[]} */
-  const candidates = [];
-
-  for (const ref of extractLiveCompendiumRefs(docData)) {
-    if (ref.parts.moduleId === moduleId) {
-      candidates.push(ref.uuid);
-    }
-  }
-
-  if (documentType === "RollTable" && Array.isArray(docData.results)) {
-    for (const res of docData.results) {
-      if (!res || typeof res !== "object") continue;
-      const rawCol = typeof res.documentCollection === "string" ? res.documentCollection.trim() : "";
-      const rawDocId = typeof res.documentId === "string" ? res.documentId.trim() : "";
-      if (!rawCol || !rawDocId) continue;
-      const collection = rawCol.startsWith("Compendium.") ? rawCol.slice("Compendium.".length) : rawCol;
-      const targetDocType = collectionToDocType.get(collection);
-      if (targetDocType) {
-        candidates.push(`Compendium.${collection}.${targetDocType}.${rawDocId}`);
-      }
-    }
-  }
-
-  if (documentType === "Scene" && Array.isArray(docData.notes)) {
-    for (const note of docData.notes) {
-      if (!note || typeof note !== "object" || typeof note.entryId !== "string") continue;
-      const rawEntryId = note.entryId.trim();
-      if (!rawEntryId) continue;
-      const parsedEntry = parseCompendiumUuid(rawEntryId);
-      if (parsedEntry) {
-        if (parsedEntry.moduleId === moduleId) {
-          candidates.push(parsedEntry.raw);
-        }
-      } else {
-        const canonicalJournal = journalIdToCanonicalUuid.get(rawEntryId);
-        if (canonicalJournal) {
-          candidates.push(canonicalJournal);
-        }
-      }
-    }
-  }
-
-  /** @type {Set<string>} */
-  const normalized = new Set();
-  for (const rawUuid of candidates) {
-    const parsed = parseCompendiumUuid(rawUuid);
-    if (!parsed || parsed.moduleId !== moduleId) continue;
-    const collection = `${parsed.moduleId}.${parsed.packName}`;
-    const docType = parsed.docType ?? collectionToDocType.get(collection) ?? null;
-    const canonical = docType
-      ? `Compendium.${collection}.${docType}.${parsed.docId}`
-      : `Compendium.${collection}.${parsed.docId}`;
-    if (canonical !== uuid) {
-      normalized.add(canonical);
-    }
-  }
-
-  return [...normalized].sort();
 }
 
 /**
@@ -260,71 +165,19 @@ export async function buildVaultSnapshot(options) {
 
   const translations = await loadBabeleTranslations(translationDirs);
 
-  /** @type {ColdIndexEntry[]} */
-  const catalog = [];
-  /** @type {Record<string, string[]>} */
-  const depsMap = {};
-  /** @type {ColdPackSummary[]} */
-  const packSummaries = [];
-  /** @type {VaultPublicationRecord[]} */
-  const publications = [];
   /** @type {Record<string, string>} */
   const sourceDigests = {};
-  /** @type {Map<string, ColdShardPayload>} */
-  const shardFiles = new Map();
-  let translatedEntries = 0;
+  const moduleInputs = [];
 
   for (const modRec of selectedRecords) {
     const modDir = join(dataRoot, "modules", modRec.dirName);
     const modManifest = JSON.parse((await readFile(join(modDir, "module.json"), "utf8")).replace(/^\uFEFF/, ""));
     const modTitle = String(modManifest.title ?? modRec.title ?? modRec.moduleId).trim() || modRec.moduleId;
-    const modSourceBooks = modManifest.flags?.dnd5e?.sourceBooks;
-    if (modSourceBooks && typeof modSourceBooks === "object" && !Array.isArray(modSourceBooks)) {
-      for (const [rawCode, rawInfo] of Object.entries(modSourceBooks)) {
-        const code = String(rawCode).trim();
-        if (!code) continue;
-        const pubTitle =
-          typeof rawInfo === "string"
-            ? rawInfo.trim()
-            : typeof rawInfo?.label === "string"
-              ? rawInfo.label.trim()
-              : typeof rawInfo?.title === "string"
-                ? rawInfo.title.trim()
-                : code;
-        publications.push({
-          code,
-          title: pubTitle || code,
-          moduleId: modRec.moduleId,
-          moduleTitle: modTitle,
-          kind: "third-party",
-        });
-      }
-    }
+    const publications = extractModulePublications(modManifest, modRec.moduleId, modTitle);
     const modPacks = Array.isArray(modManifest.packs) ? modManifest.packs : [];
     sourceDigests[modRec.moduleId] = await computeModuleSourceDigest(modDir, modPacks);
 
-    /** @type {Map<string, string>} */
-    const collectionToDocType = new Map();
-    /** @type {Map<string, string>} */
-    const journalIdToCanonicalUuid = new Map();
-    /**
-     * @type {Array<{
-     *   packDef: Record<string, any>,
-     *   collection: string,
-     *   documentType: string,
-     *   packTrans: { label?: string, entries?: Record<string, any> } | null,
-     *   bucketCount: number,
-     *   sourceBytes: number,
-     *   entries: Array<{
-     *     docId: string,
-     *     uuid: string,
-     *     merged: ReturnType<typeof applyBabeleTranslation>,
-     *   }>,
-     * }>}
-     */
-    const preparedPacks = [];
-
-    // Pass 1: Read all packs of the module, apply Babele translations, and build lookup indices.
+    const packs = [];
     for (const packDef of [...modPacks].sort((a, b) => String(a.name).localeCompare(String(b.name)))) {
       if (typeof packDef?.name !== "string" || typeof packDef?.path !== "string") continue;
       const collection = `${modRec.moduleId}.${packDef.name}`;
@@ -332,10 +185,7 @@ export async function buildVaultSnapshot(options) {
       const packDir = join(modDir, packDef.path);
       if (!(await exists(packDir))) continue;
 
-      collectionToDocType.set(collection, documentType);
-
       const { documents } = await readCompendiumDocuments(packDir);
-      const bucketCount = chooseShardBucketCount(documents.length);
       const packTrans = translations.get(collection) ?? null;
 
       let sourceBytes = 0;
@@ -350,81 +200,12 @@ export async function buildVaultSnapshot(options) {
         const docId = entry.id;
         const uuid = `Compendium.${collection}.${documentType}.${docId}`;
         const merged = applyBabeleTranslation(entry.data, packTrans, { documentType });
-        if (merged.translated) {
-          translatedEntries += 1;
-        }
-        if (documentType === "JournalEntry" && !journalIdToCanonicalUuid.has(docId)) {
-          journalIdToCanonicalUuid.set(docId, uuid);
-        }
-        entries.push({ docId, uuid, merged });
-      }
-
-      preparedPacks.push({
-        packDef,
-        collection,
-        documentType,
-        packTrans,
-        bucketCount,
-        sourceBytes,
-        entries,
-      });
-    }
-
-    // Pass 2: Extract normalized intra-module dependencies from translated documents and emit shards.
-    for (const pack of preparedPacks) {
-      const { packDef, collection, documentType, packTrans, bucketCount, sourceBytes, entries } = pack;
-      /** @type {Map<string, Record<string, Record<string, unknown>>>} */
-      const byBucket = new Map();
-
-      for (const { docId, uuid, merged } of entries) {
-        const intraDeps = extractIntraModuleDeps({
+        entries.push({
+          docId,
           uuid,
-          moduleId: modRec.moduleId,
-          documentType,
-          docData: merged.document,
-          collectionToDocType,
-          journalIdToCanonicalUuid,
-        });
-
-        if (intraDeps.length > 0) {
-          depsMap[uuid] = intraDeps;
-        }
-
-        const bucketId = shardBucketForKey(uuid, bucketCount);
-        const shardPath = `shards/${collection}/${bucketId}.json`;
-        let bucketEntries = byBucket.get(bucketId);
-        if (!bucketEntries) {
-          bucketEntries = {};
-          byBucket.set(bucketId, bucketEntries);
-        }
-        bucketEntries[uuid] = merged.document;
-
-        const compactMeta = extractCompactIndexMeta(merged.document, documentType);
-        catalog.push({
-          uuid,
-          collection,
-          moduleId: modRec.moduleId,
-          packName: packDef.name,
-          documentType,
-          id: docId,
-          name: typeof merged.document.name === "string" ? merged.document.name : docId,
+          document: merged.document,
           originalName: merged.originalName,
-          img: pickDocumentImage(merged.document),
-          shardPath,
-          deps: intraDeps,
-          ...(compactMeta ? { meta: compactMeta } : {}),
-        });
-      }
-
-      const packShardPaths = [];
-      for (const bucketId of [...byBucket.keys()].sort()) {
-        const shardPath = `shards/${collection}/${bucketId}.json`;
-        packShardPaths.push(shardPath);
-        shardFiles.set(shardPath, {
-          schemaVersion: VAULT_SCHEMA_VERSION,
-          collection,
-          shardId: bucketId,
-          entries: byBucket.get(bucketId) ?? {},
+          translated: merged.translated,
         });
       }
 
@@ -432,51 +213,39 @@ export async function buildVaultSnapshot(options) {
         typeof packDef.flags?.dnd5e?.sourceBook === "string" && packDef.flags.dnd5e.sourceBook.trim()
           ? packDef.flags.dnd5e.sourceBook.trim()
           : undefined;
-      packSummaries.push({
-        moduleId: modRec.moduleId,
-        moduleTitle: modTitle,
+      packs.push({
         packName: packDef.name,
         collection,
         documentType,
         label: String(packTrans?.label ?? packDef.label ?? packDef.name),
         ...(sourceBook ? { sourceBook } : {}),
-        entryCount: entries.length,
-        shardFiles: packShardPaths,
         sourceBytes,
+        entries,
       });
     }
+
+    moduleInputs.push({
+      moduleId: modRec.moduleId,
+      title: modTitle,
+      publications,
+      packs,
+    });
   }
 
-  catalog.sort((a, b) => a.uuid.localeCompare(b.uuid));
-  packSummaries.sort((a, b) => a.collection.localeCompare(b.collection));
-  publications.sort((a, b) => a.code.localeCompare(b.code) || a.moduleId.localeCompare(b.moduleId));
-
-  const contentHashBuilder = createHash("sha256");
-  contentHashBuilder.update(JSON.stringify({ catalog, depsMap, sourceDigests }));
-  for (const shardPath of [...shardFiles.keys()].sort()) {
-    contentHashBuilder.update(shardPath);
-    contentHashBuilder.update(JSON.stringify(shardFiles.get(shardPath)));
-  }
-  const contentHash = contentHashBuilder.digest("hex");
-
-  /** @type {VaultManifest} */
-  const manifest = validateVaultManifest({
-    schemaVersion: VAULT_SCHEMA_VERSION,
+  const { manifest, catalog, depsMap, shardFiles } = await assembleSnapshotArtifacts({
     snapshotId,
-    contentHash,
     builtAt,
-    createdAt: builtAt,
     tiers: [...tiers],
-    includedModules: selectedRecords.map(r => r.moduleId),
-    packs: packSummaries,
-    ...(publications.length > 0 ? { publications } : {}),
-    totalEntries: catalog.length,
-    translatedEntries,
-    shardCount: shardFiles.size,
-    indexPath: "index/catalog.json",
-    depsPath: "index/deps.json",
-    auditPath: "audit/admission.json",
+    auditReport,
+    moduleInputs,
     sourceDigests,
+    computeSha256Hex: chunks => {
+      const hash = createHash("sha256");
+      for (const chunk of chunks) {
+        hash.update(chunk);
+      }
+      return hash.digest("hex");
+    },
   });
 
   const stageDir = join(storeDir, `.staging-${snapshotId}-${randomBytes(6).toString("hex")}`);

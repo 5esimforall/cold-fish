@@ -2,6 +2,9 @@
 
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { slugifyEnglishIdentifier } from "../../scripts/domain/seal-builder.mjs";
+
+export { slugifyEnglishIdentifier };
 
 /**
  * Strip UTF-8 BOM if present and parse JSON.
@@ -29,22 +32,6 @@ function isObject(value) {
  */
 function cloneJson(value) {
   return JSON.parse(JSON.stringify(value));
-}
-
-/**
- * Generate a safe Foundry/D&D5e lowercase English identifier from an original English name.
- * Mirrors Foundry's `slugify({ strict: true })` behavior so localized names never wipe identifiers.
- * @param {string} name
- * @returns {string}
- */
-export function slugifyEnglishIdentifier(name) {
-  if (typeof name !== "string") return "";
-  return name
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
 }
 
 /**

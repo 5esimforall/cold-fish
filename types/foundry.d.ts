@@ -1,4 +1,6 @@
 import type {
+  BrowserSealOptions,
+  BrowserSealResult,
   ColdCatalogFacets,
   ColdCatalogFilter,
   ColdCatalogSearchResult,
@@ -9,12 +11,15 @@ import type {
   ColdSourceDisablePlan,
   ColdSourceDisableResult,
   ColdVaultSealedState,
+  LiveWorldAuditResult,
   LruCacheStats,
+  SealProgressEvent,
   ThawOptions,
   ThawPlan,
   ThawResult,
   TruesightPublicationInput,
   VaultManifest,
+  VaultRegistry,
   VaultRegistryFetchResult,
 } from "./vault.d.ts";
 
@@ -47,7 +52,16 @@ export interface ColdFishModuleApi {
   }>;
   listSnapshots(): Promise<VaultRegistryFetchResult>;
   activateSnapshot(snapshotId: string | null): Promise<{ snapshotId: string | null }>;
-  openBrowser(options?: { tab?: "catalog" | "manage" }): Promise<unknown>;
+  openBrowser(options?: { tab?: "catalog" | "manage" | "seal" }): Promise<unknown>;
+  auditLiveWorld(options?: {
+    onProgress?: (event: SealProgressEvent) => void;
+    signal?: AbortSignal;
+  }): Promise<LiveWorldAuditResult>;
+  sealColdSnapshot(options: BrowserSealOptions): Promise<BrowserSealResult>;
+  archiveSnapshot(
+    snapshotId: string,
+    options?: { promoteDefaultTo?: string | null },
+  ): Promise<VaultRegistry>;
   getSealedModules(): ColdVaultSealedState;
   loadSealedModules(options?: { snapshotId?: string | null; force?: boolean }): Promise<ColdVaultSealedState>;
   getGlobalSearchPacks(): string[];

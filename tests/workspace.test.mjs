@@ -115,6 +115,9 @@ test("main entrypoint registers settings, exposes M2 apiVersion 1 methods, and r
       "clearShardCache",
       "listSnapshots",
       "activateSnapshot",
+      "auditLiveWorld",
+      "sealColdSnapshot",
+      "archiveSnapshot",
       "openBrowser",
       "inspectSealedSourceModules",
       "disableSealedSourceModules",
@@ -293,9 +296,12 @@ test("disableSealedSourceModules delegates to Mod Manager when active and falls 
     applications: {
       api: {
         DialogV2: {
-          confirm: async opts => {
+          async wait(opts) {
             confirmCalls.push(opts);
             return dialogResult;
+          },
+          async confirm(opts) {
+            return this.wait(opts);
           },
         },
       },
@@ -363,6 +369,7 @@ test("disableSealedSourceModules delegates to Mod Manager when active and falls 
     assert.equal(cancelled.cancelled, true);
     assert.equal(cancelled.via, "cold-fish-fallback");
     assert.equal(confirmCalls.length, 1);
+    assert.equal(confirmCalls[0].rejectClose, false);
     assert.equal(moduleConfig["sealed-safe"], true);
 
     // 3. Fallback confirm disables only safe sealed modules and prompts reload
@@ -389,18 +396,127 @@ test("disableSealedSourceModules delegates to Mod Manager when active and falls 
   }
 });
 
+/**
+ * Replace comments, quoted strings, template literals, and regex literals with spaces
+ * so identifier checks never false-positive on regex/string tables like `RUNTIME_SCRIPT_PATTERNS`.
+ */
+function stripCommentsAndLiterals(source) {
+  let out = "";
+  let i = 0;
+  let canStartRegex = true;
+
+  const isRegexTriggerKeyword = word =>
+    /^(?:return|else|case|throw|typeof|void|delete|in|instanceof|yield|await|of|new)$/.test(word);
+
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (ch === "/" && next === "/") {
+      out += "  ";
+      i += 2;
+      while (i < source.length && source[i] !== "\n") {
+        out += " ";
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      out += "  ";
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        out += source[i] === "\n" ? "\n" : " ";
+        i += 1;
+      }
+      if (i < source.length) {
+        out += "  ";
+        i += 2;
+      }
+      continue;
+    }
+
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      out += " ";
+      i += 1;
+      while (i < source.length) {
+        const cur = source[i];
+        if (cur === "\\") {
+          out += "  ";
+          i += 2;
+          continue;
+        }
+        out += cur === "\n" ? "\n" : " ";
+        i += 1;
+        if (cur === quote) break;
+      }
+      canStartRegex = false;
+      continue;
+    }
+
+    if (ch === "/" && canStartRegex) {
+      out += " ";
+      i += 1;
+      let inClass = false;
+      while (i < source.length) {
+        const cur = source[i];
+        if (cur === "\\") {
+          out += "  ";
+          i += 2;
+          continue;
+        }
+        if (cur === "[") inClass = true;
+        else if (cur === "]") inClass = false;
+        out += cur === "\n" ? "\n" : " ";
+        i += 1;
+        if (!inClass && cur === "/") break;
+      }
+      while (i < source.length && /[a-z]/i.test(source[i])) {
+        out += " ";
+        i += 1;
+      }
+      canStartRegex = false;
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let word = ch;
+      let j = i + 1;
+      while (j < source.length && /[A-Za-z0-9_$]/.test(source[j])) {
+        word += source[j];
+        j += 1;
+      }
+      out += word;
+      i = j;
+      canStartRegex = isRegexTriggerKeyword(word);
+      continue;
+    }
+
+    out += ch;
+    if (!/\s/.test(ch)) {
+      canStartRegex = /[=([{,:;!&|?~+\-*%^<>]/.test(ch);
+    } else if (ch === "\n") {
+      canStartRegex = true;
+    }
+    i += 1;
+  }
+
+  return out;
+}
+
 function extractImportSpecifiers(source) {
-  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const noComments = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const specifiers = [];
   const staticRe = /(?:^|\n)\s*(?:import|export)\s+(?:[^'"]*?\bfrom\s+)?["']([^"']+)["']/g;
   const dynamicRe = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
   for (const re of [staticRe, dynamicRe]) {
     let match;
-    while ((match = re.exec(stripped)) !== null) {
+    while ((match = re.exec(noComments)) !== null) {
       specifiers.push(match[1]);
     }
   }
-  return { stripped, specifiers };
+  return { codeOnly: stripCommentsAndLiterals(source), specifiers };
 }
 
 test("module runtime and domain scripts respect layer boundaries", async () => {
@@ -410,7 +526,7 @@ test("module runtime and domain scripts respect layer boundaries", async () => {
   for await (const filePath of files(scriptsRoot)) {
     if (!filePath.endsWith(".mjs")) continue;
     const source = await readFile(filePath, "utf8");
-    const { stripped, specifiers } = extractImportSpecifiers(source);
+    const { codeOnly, specifiers } = extractImportSpecifiers(source);
 
     for (const spec of specifiers) {
       assert.ok(!spec.startsWith("node:"), `Forbidden node: import "${spec}" in ${filePath}`);
@@ -428,7 +544,7 @@ test("module runtime and domain scripts respect layer boundaries", async () => {
         assert.ok(!/(?:^|\/)runtime(?:\/|$)/.test(spec), `Domain module cannot import runtime "${spec}" in ${filePath}`);
       }
       assert.equal(
-        /\b(?:game|Hooks|CONFIG|foundry|canvas|ui)\b/.test(stripped),
+        /\b(?:game|Hooks|CONFIG|foundry|canvas|ui)\b/.test(codeOnly),
         false,
         `Domain module cannot access Foundry globals in ${filePath}`,
       );

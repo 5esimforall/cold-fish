@@ -11,6 +11,8 @@ import { isSupportedThawDocumentType } from "../domain/thaw-prepare.mjs";
 import { resolveDataRoute } from "./vault-loader.mjs";
 
 /**
+ * @typedef {import('../../../types/vault.d.ts').BrowserSealOptions} BrowserSealOptions
+ * @typedef {import('../../../types/vault.d.ts').BrowserSealResult} BrowserSealResult
  * @typedef {import('../../../types/vault.d.ts').ColdCatalogFacets} ColdCatalogFacets
  * @typedef {import('../../../types/vault.d.ts').ColdCatalogFilter} ColdCatalogFilter
  * @typedef {import('../../../types/vault.d.ts').ColdEcosystemSyncSummary} ColdEcosystemSyncSummary
@@ -18,10 +20,14 @@ import { resolveDataRoute } from "./vault-loader.mjs";
  * @typedef {import('../../../types/vault.d.ts').ColdPackSummary} ColdPackSummary
  * @typedef {import('../../../types/vault.d.ts').ColdSourceDisablePlan} ColdSourceDisablePlan
  * @typedef {import('../../../types/vault.d.ts').ColdSourceDisableResult} ColdSourceDisableResult
+ * @typedef {import('../../../types/vault.d.ts').LiveWorldAuditResult} LiveWorldAuditResult
  * @typedef {import('../../../types/vault.d.ts').LruCacheStats} LruCacheStats
+ * @typedef {import('../../../types/vault.d.ts').ModuleAuditRecord} ModuleAuditRecord
+ * @typedef {import('../../../types/vault.d.ts').SealProgressEvent} SealProgressEvent
  * @typedef {import('../../../types/vault.d.ts').ThawOptions} ThawOptions
  * @typedef {import('../../../types/vault.d.ts').ThawResult} ThawResult
  * @typedef {import('../../../types/vault.d.ts').VaultManifest} VaultManifest
+ * @typedef {import('../../../types/vault.d.ts').VaultRegistry} VaultRegistry
  * @typedef {import('../../../types/vault.d.ts').VaultRegistryFetchResult} VaultRegistryFetchResult
  * @typedef {import('../../../types/vault.d.ts').VaultRegistrySnapshotEntry} VaultRegistrySnapshotEntry
  */
@@ -189,6 +195,10 @@ function getApplicationV2Base() {
  *   disableSealedSourceModules?: (options?: { snapshotId?: string | null, preferFallback?: boolean }) => Promise<ColdSourceDisableResult>,
  *   hasModManagerApi?: () => boolean,
  *   promptWorldReload?: (pendingCount: number) => Promise<boolean>,
+ *   runLiveAudit?: (options?: { onProgress?: (event: SealProgressEvent) => void, signal?: AbortSignal }) => Promise<LiveWorldAuditResult>,
+ *   sealColdSnapshot?: (options: BrowserSealOptions) => Promise<BrowserSealResult>,
+ *   archiveSnapshot?: (snapshotId: string, options?: { promoteDefaultTo?: string | null }) => Promise<VaultRegistry>,
+ *   confirmAction?: (options: { title: string, content: HTMLElement | string, yesLabel: string, noLabel: string }) => Promise<boolean>,
  *   getUser?: () => { id?: string, isGM?: boolean } | null | undefined,
  *   getRoute?: (relPath: string) => string,
  *   localize?: (key: string) => string,
@@ -220,6 +230,10 @@ export function createColdVaultBrowserAppClass(deps) {
     disableSealedSourceModules = null,
     hasModManagerApi = null,
     promptWorldReload = null,
+    runLiveAudit = null,
+    sealColdSnapshot = null,
+    archiveSnapshot = null,
+    confirmAction = null,
     getUser = () => (typeof game !== "undefined" ? game?.user : undefined),
     getRoute,
     localize = key => (typeof game !== "undefined" ? game?.i18n?.localize?.(key) ?? key : key),
@@ -240,6 +254,31 @@ export function createColdVaultBrowserAppClass(deps) {
 
   const t = (/** @type {string} */ key) => localize(key);
   const tf = (/** @type {string} */ key, /** @type {Record<string, unknown>} */ data) => format(key, data);
+
+  /**
+   * @param {{ title: string, content: HTMLElement | string, yesLabel: string, noLabel: string }} options
+   * @returns {Promise<boolean>}
+   */
+  async function confirmWithDialog(options) {
+    if (typeof confirmAction === "function") {
+      return Boolean(await confirmAction(options));
+    }
+    const DialogV2 =
+      typeof foundry !== "undefined" ? foundry?.applications?.api?.DialogV2 : undefined;
+    if (typeof DialogV2?.confirm === "function") {
+      return Boolean(
+        await DialogV2.confirm({
+          modal: true,
+          rejectClose: false,
+          window: { title: options.title },
+          content: /** @type {string} */ (/** @type {unknown} */ (options.content)),
+          yes: { label: options.yesLabel },
+          no: { label: options.noLabel, default: true },
+        }),
+      );
+    }
+    return false;
+  }
 
   /**
    * @param {string | null | undefined} src
@@ -271,12 +310,17 @@ export function createColdVaultBrowserAppClass(deps) {
     };
 
     /**
-     * @param {foundry.applications.api.ApplicationV2.DefaultOptions & { initialTab?: "catalog" | "manage" }} [options]
+     * @param {foundry.applications.api.ApplicationV2.DefaultOptions & { initialTab?: "catalog" | "manage" | "seal" }} [options]
      */
     constructor(options = {}) {
       super(options);
-      /** @type {"catalog" | "manage"} */
-      this._activeTab = options.initialTab === "manage" ? "manage" : "catalog";
+      /** @type {"catalog" | "manage" | "seal"} */
+      this._activeTab =
+        options.initialTab === "manage"
+          ? "manage"
+          : options.initialTab === "seal"
+            ? "seal"
+            : "catalog";
       /** @type {ColdCatalogFilter} */
       this._filter = {
         text: "",
@@ -292,7 +336,7 @@ export function createColdVaultBrowserAppClass(deps) {
       this._shellRoot = null;
       /** @type {HTMLInputElement | null} */
       this._searchInput = null;
-      /** @type {((tab: "catalog" | "manage") => void) | null} */
+      /** @type {((tab: "catalog" | "manage" | "seal") => void) | null} */
       this._setTabImpl = null;
       /** @type {(() => Promise<{ ok: true } | { ok: false, error: string }>) | null} */
       this._refreshSnapshotAndCatalogImpl = null;
@@ -304,6 +348,10 @@ export function createColdVaultBrowserAppClass(deps) {
       this._refreshGlobalSearchImpl = null;
       /** @type {(() => Promise<void>) | null} */
       this._refreshOffloadStatusImpl = null;
+      /** @type {(() => void) | null} */
+      this._resetSealStateImpl = null;
+      /** @type {AbortController | null} */
+      this._sealAbortController = null;
       /** @type {Array<[BrowserHookName, number]>} */
       this._hookIds = [];
       /** @type {ReturnType<typeof setTimeout> | null} */
@@ -316,10 +364,10 @@ export function createColdVaultBrowserAppClass(deps) {
 
     /**
      * Switch active tab cleanly without recreating inputs or losing DOM state.
-     * @param {"catalog" | "manage"} tab
+     * @param {"catalog" | "manage" | "seal"} tab
      */
     setTab(tab) {
-      const normalized = tab === "manage" ? "manage" : "catalog";
+      const normalized = tab === "manage" ? "manage" : tab === "seal" ? "seal" : "catalog";
       this._activeTab = normalized;
       this._setTabImpl?.(normalized);
     }
@@ -358,6 +406,9 @@ export function createColdVaultBrowserAppClass(deps) {
       let currentOffloadPlan = null;
       let busyOffload = false;
 
+      const hasSealFeature = () =>
+        Boolean(getUser()?.isGM && typeof runLiveAudit === "function" && typeof sealColdSnapshot === "function");
+
       // Header with tabs & summary pill
       const headerBar = el("div", null, "cf-browser-header");
       const tabGroup = el("div", null, "cf-tab-group");
@@ -374,7 +425,18 @@ export function createColdVaultBrowserAppClass(deps) {
       manageTabBtn.setAttribute("data-tab", "manage");
       manageTabBtn.textContent = t("COLDFISH.Browser.Tab.Manage");
 
-      tabGroup.append(catalogTabBtn, manageTabBtn);
+      /** @type {HTMLButtonElement | null} */
+      let sealTabBtn = null;
+      if (hasSealFeature()) {
+        sealTabBtn = document.createElement("button");
+        sealTabBtn.type = "button";
+        sealTabBtn.className = "cf-tab-btn";
+        sealTabBtn.setAttribute("data-tab", "seal");
+        sealTabBtn.textContent = t("COLDFISH.Browser.Tab.Seal");
+        tabGroup.append(catalogTabBtn, manageTabBtn, sealTabBtn);
+      } else {
+        tabGroup.append(catalogTabBtn, manageTabBtn);
+      }
 
       const summaryPill = el("div", "", "cf-header-summary");
       headerBar.append(tabGroup, summaryPill);
@@ -465,17 +527,50 @@ export function createColdVaultBrowserAppClass(deps) {
       const snapshotsSection = el("section", null, "cf-panel");
       managePane.append(offloadSection, telemetrySection, ecosystemSection, snapshotsSection);
 
+      // Panel 3: In-Foundry Admission Scan & Cold Sealing (GM only)
+      const sealPane = el("div", null, "cf-browser-pane cf-seal-pane");
+      sealPane.hidden = true;
+
       let draftWhitelist = new Set(parseGlobalSearchPacks(getGlobalSearchPacks()));
       let dirtyWhitelist = false;
       let whitelistQuery = "";
       let busyWhitelist = false;
+      let busyArchive = false;
       let savedCatalogScrollTop = 0;
       let savedManageScrollTop = 0;
       let savedWhitelistScrollTop = 0;
+      let savedSealScrollTop = 0;
+      let savedSealListScrollTop = 0;
       /** @type {HTMLElement | null} */
       let currentWhitelistListEl = null;
+      /** @type {HTMLElement | null} */
+      let currentSealListEl = null;
 
-      root.append(headerBar, bannerHost, catalogPane, managePane);
+      /** @type {LiveWorldAuditResult | null} */
+      let currentAudit = null;
+      let sealSnapshotId = "";
+      let lastSuggestedId = "";
+      let sealFilterQuery = "";
+      let busyAudit = false;
+      let busySeal = false;
+      /** @type {SealProgressEvent | null} */
+      let sealProgress = null;
+      /** @type {{ snapshotId: string, manifest: VaultManifest, warningsCount: number } | null} */
+      let lastSealSummary = null;
+      /** @type {string | null} */
+      let sealError = null;
+      /** @type {Set<string>} */
+      const selectedFreshModules = new Set();
+      /** @type {Set<string>} */
+      const selectedCarryModules = new Set();
+      /** @type {HTMLElement | null} */
+      let sealProgressBoxEl = null;
+      /** @type {HTMLElement | null} */
+      let sealProgressFillEl = null;
+      /** @type {HTMLElement | null} */
+      let sealProgressLabelEl = null;
+
+      root.append(headerBar, bannerHost, catalogPane, managePane, sealPane);
 
       /**
        * Preserve manage pane scroll across in-place section re-renders.
@@ -487,6 +582,25 @@ export function createColdVaultBrowserAppClass(deps) {
         savedManageScrollTop = prevManageTop;
         if (!managePane.hidden) {
           writeScrollTop(managePane, prevManageTop);
+        }
+      };
+
+      /**
+       * Preserve seal pane & module list scroll across in-place re-renders.
+       * @param {() => void} fn
+       */
+      const withPreservedSealScroll = fn => {
+        const prevPaneTop = sealPane.hidden ? savedSealScrollTop : readScrollTop(sealPane);
+        const prevListTop =
+          currentSealListEl && !sealPane.hidden ? readScrollTop(currentSealListEl) : savedSealListScrollTop;
+        fn();
+        savedSealScrollTop = prevPaneTop;
+        savedSealListScrollTop = prevListTop;
+        if (!sealPane.hidden) {
+          writeScrollTop(sealPane, prevPaneTop);
+          if (currentSealListEl) {
+            writeScrollTop(currentSealListEl, prevListTop);
+          }
         }
       };
 
@@ -704,6 +818,7 @@ export function createColdVaultBrowserAppClass(deps) {
         const list = el("div", null, "cf-snapshot-list");
         for (const snap of snapEntries) {
           const isActive = snap.snapshotId === resolvedSnapshotId;
+          const isRegistryDefault = Boolean(regActiveId && snap.snapshotId === regActiveId);
           const card = el("div", null, `cf-snapshot-card${isActive ? " is-active" : ""}`);
           card.setAttribute("data-snapshot-id", snap.snapshotId);
 
@@ -712,6 +827,8 @@ export function createColdVaultBrowserAppClass(deps) {
           titleLine.append(el("strong", snap.snapshotId));
           if (isActive) {
             titleLine.append(el("span", t("COLDFISH.Browser.Snapshots.ActiveBadge"), "cf-thawed-badge"));
+          } else if (isRegistryDefault) {
+            titleLine.append(el("span", t("COLDFISH.Browser.Snapshots.RegistryDefaultBadge"), "cf-badge"));
           }
           for (const tier of snap.tiers) {
             titleLine.append(el("span", tier, "cf-badge"));
@@ -730,19 +847,93 @@ export function createColdVaultBrowserAppClass(deps) {
           info.append(el("div", metaText, "cf-submeta"));
           card.append(info);
 
+          const actionsWrap = el("div", null, "cf-snapshot-actions");
           const switchBtn = document.createElement("button");
           switchBtn.type = "button";
           switchBtn.className = `cf-btn${isActive ? "" : " cf-btn-primary"}`;
           switchBtn.setAttribute("data-action", "activate-snapshot");
           switchBtn.setAttribute("data-snapshot-id", snap.snapshotId);
-          switchBtn.disabled = isActive || this._switchingSnapshot;
+          switchBtn.disabled = isActive || this._switchingSnapshot || busyArchive;
           switchBtn.textContent = isActive
             ? t("COLDFISH.Browser.Snapshots.InUse")
             : t("COLDFISH.Browser.Snapshots.Activate");
           switchBtn.addEventListener("click", async () => {
             await handleSwitchSnapshot(snap.snapshotId);
           });
-          card.append(switchBtn);
+          actionsWrap.append(switchBtn);
+
+          const promoteTarget =
+            isRegistryDefault &&
+            resolvedSnapshotId &&
+            snapEntries.some(entry => entry.snapshotId === resolvedSnapshotId)
+              ? resolvedSnapshotId
+              : null;
+          if (
+            isGM &&
+            typeof archiveSnapshot === "function" &&
+            !isActive &&
+            (!isRegistryDefault || Boolean(promoteTarget))
+          ) {
+            const archiveBtn = document.createElement("button");
+            archiveBtn.type = "button";
+            archiveBtn.className = "cf-btn";
+            archiveBtn.setAttribute("data-action", "archive-snapshot");
+            archiveBtn.setAttribute("data-snapshot-id", snap.snapshotId);
+            archiveBtn.disabled = this._switchingSnapshot || busyArchive;
+            archiveBtn.textContent = t("COLDFISH.Browser.Snapshots.Archive");
+            archiveBtn.addEventListener("click", async () => {
+              if (this._disposed || busyArchive || this._switchingSnapshot) return;
+              let startedArchive = false;
+              try {
+                const body =
+                  isRegistryDefault && promoteTarget
+                    ? tf("COLDFISH.Browser.Snapshots.ArchiveDefaultConfirmBody", {
+                        id: snap.snapshotId,
+                        nextDefault: promoteTarget,
+                        storePath: settings.vaultStorePath,
+                      })
+                    : tf("COLDFISH.Browser.Snapshots.ArchiveConfirmBody", {
+                        id: snap.snapshotId,
+                        storePath: settings.vaultStorePath,
+                      });
+                const confirmed = await confirmWithDialog({
+                  title: t("COLDFISH.Browser.Snapshots.ArchiveConfirmTitle"),
+                  content: body,
+                  yesLabel: t("COLDFISH.Browser.Snapshots.ArchiveConfirmYes"),
+                  noLabel: t("COLDFISH.Offload.Confirm.No"),
+                });
+                if (!confirmed || this._disposed) return;
+                busyArchive = true;
+                startedArchive = true;
+                renderSnapshotsPanel();
+                await archiveSnapshot(
+                  snap.snapshotId,
+                  isRegistryDefault && promoteTarget ? { promoteDefaultTo: promoteTarget } : undefined,
+                );
+                if (this._disposed) return;
+                await refreshSnapshotAndCatalog();
+                if (this._disposed) return;
+                const msg = tf("COLDFISH.Browser.Snapshots.ArchivedNotice", { id: snap.snapshotId });
+                statusBanner = { level: "info", text: msg };
+                renderBanner();
+                notify("info", msg);
+              } catch (err) {
+                if (this._disposed) return;
+                const msg = err instanceof Error ? err.message : String(err);
+                statusBanner = { level: "error", text: msg };
+                renderBanner();
+                notify("error", msg);
+              } finally {
+                if (startedArchive) {
+                  busyArchive = false;
+                  if (!this._disposed) renderSnapshotsPanel();
+                }
+              }
+            });
+            actionsWrap.append(archiveBtn);
+          }
+
+          card.append(actionsWrap);
           list.append(card);
         }
         snapshotsSection.append(list);
@@ -1084,7 +1275,23 @@ export function createColdVaultBrowserAppClass(deps) {
         };
 
         if (!resolvedSnapshotId) {
-          listHost.replaceChildren(el("div", t("COLDFISH.Error.NoActiveSnapshot"), "cf-banner"));
+          if (hasSealFeature()) {
+            const emptyBox = el("div", null, "cf-banner cf-empty-cta");
+            emptyBox.append(
+              el("div", t("COLDFISH.Error.NoActiveSnapshot")),
+              el("div", t("COLDFISH.Browser.EmptySealHint"), "cf-submeta"),
+            );
+            const openSealBtn = document.createElement("button");
+            openSealBtn.type = "button";
+            openSealBtn.className = "cf-btn cf-btn-primary";
+            openSealBtn.setAttribute("data-action", "open-seal-tab");
+            openSealBtn.textContent = t("COLDFISH.Browser.OpenSealTab");
+            openSealBtn.addEventListener("click", () => applyTab("seal"));
+            emptyBox.append(openSealBtn);
+            listHost.replaceChildren(emptyBox);
+          } else {
+            listHost.replaceChildren(el("div", t("COLDFISH.Error.NoActiveSnapshot"), "cf-banner"));
+          }
           applyCatalogScroll(initialScrollTop);
           countLine.textContent = "";
           pageInfo.textContent = "0 / 0";
@@ -1427,7 +1634,553 @@ export function createColdVaultBrowserAppClass(deps) {
         }
       };
 
-      const applyTab = (/** @type {"catalog" | "manage"} */ tab) => {
+      const formatSealProgressText = (/** @type {SealProgressEvent | null} */ progress) => {
+        if (!progress) return "";
+        const phaseKey = `COLDFISH.Seal.Phase.${progress.phase}`;
+        const base = tf(phaseKey, { completed: progress.completed, total: progress.total });
+        return progress.currentLabel ? `${base} · ${progress.currentLabel}` : base;
+      };
+
+      const renderSealProgressOnly = () => {
+        if (!sealProgressBoxEl || !sealProgressFillEl || !sealProgressLabelEl) return;
+        const active = busyAudit || busySeal;
+        sealProgressBoxEl.hidden = !active;
+        if (!active || !sealProgress) return;
+        const pct =
+          sealProgress.total > 0
+            ? Math.min(100, Math.max(0, Math.round((sealProgress.completed / sealProgress.total) * 1000) / 10))
+            : 100;
+        sealProgressFillEl.style.width = `${pct}%`;
+        sealProgressLabelEl.textContent = formatSealProgressText(sealProgress);
+      };
+
+      const populateDefaultSealSelections = (/** @type {LiveWorldAuditResult} */ audit) => {
+        selectedFreshModules.clear();
+        selectedCarryModules.clear();
+        for (const rec of audit.report.modules) {
+          if (rec.role === "third-party" && rec.decision.eligible && rec.enabledInWorld) {
+            selectedFreshModules.add(rec.moduleId);
+          }
+        }
+        for (const carried of audit.carriedForwardModules) {
+          selectedCarryModules.add(carried.moduleId);
+        }
+      };
+
+      const handleRunAudit = async () => {
+        if (busyAudit || busySeal || this._disposed || typeof runLiveAudit !== "function") return;
+        busyAudit = true;
+        sealError = null;
+        sealProgress = { phase: "audit", completed: 0, total: 1 };
+        const controller = new AbortController();
+        this._sealAbortController = controller;
+        renderSealPanel();
+        try {
+          const audit = await runLiveAudit({
+            signal: controller.signal,
+            onProgress: evt => {
+              if (this._disposed) return;
+              sealProgress = evt;
+              renderSealProgressOnly();
+            },
+          });
+          if (this._disposed) return;
+          currentAudit = audit;
+          if (!sealSnapshotId || sealSnapshotId === lastSuggestedId) {
+            sealSnapshotId = audit.suggestedSnapshotId;
+          }
+          lastSuggestedId = audit.suggestedSnapshotId;
+          populateDefaultSealSelections(audit);
+        } catch (err) {
+          if (this._disposed) return;
+          if (err && typeof err === "object" && "name" in err && err.name === "AbortError") {
+            const msg = t("COLDFISH.Seal.CancelledNotice");
+            statusBanner = { level: "info", text: msg };
+            renderBanner();
+          } else {
+            const msg = err instanceof Error ? err.message : String(err);
+            sealError = msg;
+            statusBanner = { level: "error", text: msg };
+            renderBanner();
+            notify("error", msg);
+          }
+        } finally {
+          if (this._sealAbortController === controller) {
+            this._sealAbortController = null;
+          }
+          busyAudit = false;
+          sealProgress = null;
+          if (!this._disposed) renderSealPanel();
+        }
+      };
+
+      const handleSealSnapshot = async () => {
+        if (busyAudit || busySeal || this._disposed || typeof sealColdSnapshot !== "function" || !currentAudit) return;
+        const freshIds = [...selectedFreshModules];
+        const carryIds = [...selectedCarryModules];
+        if (freshIds.length + carryIds.length === 0) {
+          const msg = t("COLDFISH.Seal.Error.NoModulesSelected");
+          sealError = msg;
+          renderSealPanel();
+          return;
+        }
+        const targetId = sealSnapshotId.trim() || currentAudit.suggestedSnapshotId;
+        busySeal = true;
+        sealError = null;
+        lastSealSummary = null;
+        sealProgress = { phase: "read", completed: 0, total: Math.max(1, freshIds.length) };
+        const controller = new AbortController();
+        this._sealAbortController = controller;
+        renderSealPanel();
+        try {
+          const res = await sealColdSnapshot({
+            snapshotId: targetId,
+            moduleIds: freshIds,
+            carryForwardModuleIds: carryIds,
+            auditResult: currentAudit,
+            activate: true,
+            signal: controller.signal,
+            onProgress: evt => {
+              if (this._disposed) return;
+              sealProgress = evt;
+              renderSealProgressOnly();
+            },
+          });
+          if (this._disposed) return;
+          lastSealSummary = {
+            snapshotId: res.snapshotId,
+            manifest: res.manifest,
+            warningsCount: res.warnings.length,
+          };
+          sealSnapshotId = "";
+          lastSuggestedId = "";
+          const msg = tf("COLDFISH.Seal.SuccessNotice", {
+            id: res.snapshotId,
+            modules: res.manifest.includedModules.length,
+            packs: res.manifest.packs.length,
+            entries: res.manifest.totalEntries,
+            translated: res.manifest.translatedEntries,
+          });
+          statusBanner = { level: "info", text: msg };
+          renderBanner();
+          notify("info", msg);
+          await refreshSnapshotAndCatalog();
+        } catch (err) {
+          if (this._disposed) return;
+          if (err && typeof err === "object" && "name" in err && err.name === "AbortError") {
+            const msg = t("COLDFISH.Seal.CancelledNotice");
+            statusBanner = { level: "info", text: msg };
+            renderBanner();
+          } else {
+            const msg = err instanceof Error ? err.message : String(err);
+            sealError = msg;
+            statusBanner = { level: "error", text: msg };
+            renderBanner();
+            notify("error", msg);
+          }
+        } finally {
+          if (this._sealAbortController === controller) {
+            this._sealAbortController = null;
+          }
+          busySeal = false;
+          sealProgress = null;
+          if (!this._disposed) renderSealPanel();
+        }
+      };
+
+      const renderSealPanel = () => withPreservedSealScroll(() => {
+        sealPane.replaceChildren();
+        if (!hasSealFeature()) {
+          currentSealListEl = null;
+          sealProgressBoxEl = null;
+          sealProgressFillEl = null;
+          sealProgressLabelEl = null;
+          return;
+        }
+
+        const section = el("section", null, "cf-panel");
+        section.append(el("h3", t("COLDFISH.Seal.Title"), "cf-panel-title"));
+        section.append(el("div", t("COLDFISH.Seal.Hint"), "cf-submeta"));
+
+        const busyAny = busyAudit || busySeal;
+        const toolbar = el("div", null, "cf-seal-toolbar");
+
+        const idField = el("label", null, "cf-seal-field");
+        idField.append(el("span", t("COLDFISH.Seal.SnapshotIdLabel"), "cf-seal-field-label"));
+        const idInput = document.createElement("input");
+        idInput.type = "text";
+        idInput.className = "cf-filter-search cf-seal-snapshot-input";
+        idInput.setAttribute("data-role", "seal-snapshot-id");
+        idInput.placeholder = t("COLDFISH.Seal.SnapshotIdPlaceholder");
+        idInput.value = sealSnapshotId;
+        idInput.disabled = busyAny;
+        idInput.addEventListener("input", () => {
+          sealSnapshotId = idInput.value;
+        });
+        idField.append(idInput);
+        toolbar.append(idField);
+
+        const auditBtn = document.createElement("button");
+        auditBtn.type = "button";
+        auditBtn.className = "cf-btn";
+        auditBtn.setAttribute("data-action", "run-live-audit");
+        auditBtn.disabled = busyAny;
+        auditBtn.textContent = busyAudit ? t("COLDFISH.Seal.Action.Auditing") : t("COLDFISH.Seal.Action.Audit");
+        auditBtn.addEventListener("click", () => handleRunAudit());
+
+        const sealBtn = document.createElement("button");
+        sealBtn.type = "button";
+        sealBtn.className = "cf-btn cf-btn-primary";
+        sealBtn.setAttribute("data-action", "seal-selected-modules");
+        const syncSealBtnState = () => {
+          sealBtn.disabled =
+            busyAny || !currentAudit || selectedFreshModules.size + selectedCarryModules.size === 0;
+        };
+        syncSealBtnState();
+        sealBtn.textContent = busySeal ? t("COLDFISH.Seal.Action.Sealing") : t("COLDFISH.Seal.Action.Seal");
+        sealBtn.addEventListener("click", () => handleSealSnapshot());
+
+        toolbar.append(auditBtn, sealBtn);
+
+        if (busyAny) {
+          const cancelBtn = document.createElement("button");
+          cancelBtn.type = "button";
+          cancelBtn.className = "cf-btn";
+          cancelBtn.setAttribute("data-action", "cancel-seal-op");
+          cancelBtn.textContent = t("COLDFISH.Seal.Action.Cancel");
+          cancelBtn.addEventListener("click", () => {
+            this._sealAbortController?.abort();
+          });
+          toolbar.append(cancelBtn);
+        }
+        section.append(toolbar);
+
+        const progressBox = el("div", null, "cf-seal-progress");
+        const progressTrack = el("div", null, "cf-meter-track");
+        const progressFill = el("div", null, "cf-meter-fill");
+        progressTrack.append(progressFill);
+        const progressLabel = el("div", "", "cf-seal-progress-label");
+        progressBox.append(progressTrack, progressLabel);
+        sealProgressBoxEl = progressBox;
+        sealProgressFillEl = progressFill;
+        sealProgressLabelEl = progressLabel;
+        renderSealProgressOnly();
+        section.append(progressBox);
+
+        if (sealError) {
+          section.append(el("div", sealError, "cf-banner cf-banner-error"));
+        }
+
+        if (lastSealSummary) {
+          const postBanner = el("div", null, "cf-banner cf-banner-success cf-seal-post-banner");
+          postBanner.append(
+            el(
+              "span",
+              tf("COLDFISH.Seal.SuccessNotice", {
+                id: lastSealSummary.snapshotId,
+                modules: lastSealSummary.manifest.includedModules.length,
+                packs: lastSealSummary.manifest.packs.length,
+                entries: lastSealSummary.manifest.totalEntries,
+                translated: lastSealSummary.manifest.translatedEntries,
+              }),
+            ),
+          );
+          if (currentOffloadPlan && (currentOffloadPlan.disableable.length > 0 || currentOffloadPlan.pendingReload.length > 0)) {
+            const offloadBtn = makeOffloadActionButton(currentOffloadPlan);
+            if (offloadBtn) postBanner.append(offloadBtn);
+          }
+          section.append(postBanner);
+        }
+
+        if (!currentAudit) {
+          currentSealListEl = null;
+          section.append(el("div", t("COLDFISH.Seal.EmptyPrompt"), "cf-readonly-notice"));
+          sealPane.append(section);
+          return;
+        }
+
+        const thirdPartyMods = currentAudit.report.modules.filter(rec => rec.role === "third-party");
+        const hotPreservedCount = currentAudit.report.modules.length - thirdPartyMods.length;
+        const tier1Mods = thirdPartyMods.filter(rec => rec.decision.tier === "tier1");
+        const tier2Mods = thirdPartyMods.filter(rec => rec.decision.tier === "tier2");
+        const blockedMods = thirdPartyMods.filter(rec => !rec.decision.eligible);
+        const carriedMods = currentAudit.carriedForwardModules;
+
+        const summaryBadges = el("div", null, "cf-badge-row");
+        summaryBadges.append(
+          el("span", tf("COLDFISH.Seal.Summary.Tier1", { count: tier1Mods.length }), "cf-badge"),
+          el("span", tf("COLDFISH.Seal.Summary.Tier2", { count: tier2Mods.length }), "cf-badge"),
+        );
+        if (carriedMods.length > 0) {
+          summaryBadges.append(
+            el("span", tf("COLDFISH.Seal.Summary.CarryForward", { count: carriedMods.length }), "cf-badge"),
+          );
+        }
+        summaryBadges.append(
+          el("span", tf("COLDFISH.Seal.Summary.Blocked", { count: blockedMods.length }), "cf-badge"),
+          el("span", tf("COLDFISH.Seal.Summary.HotPreserved", { count: hotPreservedCount }), "cf-badge"),
+        );
+        if (currentAudit.warnings.length > 0) {
+          summaryBadges.append(
+            el("span", tf("COLDFISH.Seal.Summary.Warnings", { count: currentAudit.warnings.length }), "cf-badge"),
+          );
+        }
+        section.append(summaryBadges);
+
+        if (currentAudit.warnings.length > 0) {
+          const warnBox = el("div", null, "cf-seal-warnings-box");
+          warnBox.append(el("strong", tf("COLDFISH.Seal.WarningsTitle", { count: currentAudit.warnings.length })));
+          const warnList = document.createElement("ul");
+          warnList.className = "cf-offload-skipped-list";
+          for (const warn of currentAudit.warnings) {
+            const li = document.createElement("li");
+            li.textContent = `${warn.collection}: ${warn.error}`;
+            warnList.append(li);
+          }
+          warnBox.append(warnList);
+          section.append(warnBox);
+        }
+
+        const filterRow = el("div", null, "cf-seal-filter-row");
+        const filterInput = document.createElement("input");
+        filterInput.type = "search";
+        filterInput.className = "cf-filter-search cf-seal-filter-input";
+        filterInput.setAttribute("data-role", "seal-filter-input");
+        filterInput.placeholder = t("COLDFISH.Seal.FilterPlaceholder");
+        filterInput.value = sealFilterQuery;
+        filterInput.disabled = busyAny;
+        filterRow.append(filterInput);
+
+        const selTier1Btn = document.createElement("button");
+        selTier1Btn.type = "button";
+        selTier1Btn.className = "cf-btn";
+        selTier1Btn.setAttribute("data-action", "select-tier1");
+        selTier1Btn.disabled = busyAny;
+        selTier1Btn.textContent = t("COLDFISH.Seal.Action.SelectTier1");
+
+        const selTier12Btn = document.createElement("button");
+        selTier12Btn.type = "button";
+        selTier12Btn.className = "cf-btn";
+        selTier12Btn.setAttribute("data-action", "select-tier12");
+        selTier12Btn.disabled = busyAny;
+        selTier12Btn.textContent = t("COLDFISH.Seal.Action.SelectTier12");
+
+        const selNoneBtn = document.createElement("button");
+        selNoneBtn.type = "button";
+        selNoneBtn.className = "cf-btn";
+        selNoneBtn.setAttribute("data-action", "select-none");
+        selNoneBtn.disabled = busyAny;
+        selNoneBtn.textContent = t("COLDFISH.Seal.Action.SelectNone");
+
+        filterRow.append(selTier1Btn, selTier12Btn, selNoneBtn);
+        section.append(filterRow);
+
+        const listEl = el("div", null, "cf-seal-list");
+        currentSealListEl = listEl;
+
+        const renderSealModulesList = () => {
+          listEl.replaceChildren();
+          const q = sealFilterQuery.trim().toLowerCase();
+          const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+          const matchesQuery = (/** @type {string} */ title, /** @type {string} */ id) => {
+            if (tokens.length === 0) return true;
+            const hay = `${title} ${id}`.toLowerCase();
+            return tokens.every(tok => hay.includes(tok));
+          };
+
+          /**
+           * @param {string} title
+           * @param {readonly ModuleAuditRecord[]} recs
+           * @param {{ blocked?: boolean }} [opts]
+           */
+          const appendAuditGroup = (title, recs, opts = {}) => {
+            const visible = recs.filter(r => matchesQuery(r.title, r.moduleId));
+            if (visible.length === 0) return false;
+            const group = el("div", null, "cf-seal-group");
+            group.append(el("h4", `${title} (${visible.length})`, "cf-seal-group-title"));
+            for (const rec of visible) {
+              const selectable = !opts.blocked && rec.enabledInWorld && !busyAny;
+              const row = document.createElement("label");
+              row.className = `cf-seal-row${opts.blocked ? " is-blocked" : !rec.enabledInWorld ? " is-disabled" : ""}`;
+              row.setAttribute("data-module-id", rec.moduleId);
+
+              const checkbox = document.createElement("input");
+              checkbox.type = "checkbox";
+              checkbox.setAttribute("data-role", "seal-module-checkbox");
+              checkbox.setAttribute("data-module-id", rec.moduleId);
+              checkbox.checked = !opts.blocked && rec.enabledInWorld && selectedFreshModules.has(rec.moduleId);
+              checkbox.disabled = !selectable;
+              checkbox.addEventListener("change", () => {
+                if (checkbox.checked) {
+                  selectedFreshModules.add(rec.moduleId);
+                } else {
+                  selectedFreshModules.delete(rec.moduleId);
+                }
+                syncSealBtnState();
+              });
+              row.append(checkbox);
+
+              const body = el("div", null, "cf-seal-row-body");
+              const head = el("div", null, "cf-seal-row-head");
+              head.append(el("strong", rec.title), el("span", rec.moduleId, "cf-badge"));
+              if (rec.version) {
+                head.append(el("span", `v${rec.version}`, "cf-badge"));
+              }
+              if (!rec.enabledInWorld) {
+                head.append(el("span", t("COLDFISH.Seal.Badge.Inactive"), "cf-badge"));
+              }
+              body.append(head);
+
+              body.append(
+                el(
+                  "div",
+                  tf("COLDFISH.Seal.ModuleMeta", {
+                    packs: rec.packCount,
+                    docs: rec.primaryDocs,
+                    intra: rec.intraLiveRefCount,
+                  }),
+                  "cf-submeta",
+                ),
+              );
+
+              if (rec.decision.warnings.length > 0) {
+                for (const w of rec.decision.warnings) {
+                  body.append(el("div", w.detail, "cf-seal-warning"));
+                }
+              }
+              if (rec.decision.blockers.length > 0) {
+                for (const b of rec.decision.blockers) {
+                  body.append(el("div", b.detail, "cf-seal-blocker"));
+                }
+              }
+
+              row.append(body);
+              group.append(row);
+            }
+            listEl.append(group);
+            return true;
+          };
+
+          let anyRendered = false;
+          anyRendered = appendAuditGroup(t("COLDFISH.Seal.Group.Tier1"), tier1Mods) || anyRendered;
+          anyRendered = appendAuditGroup(t("COLDFISH.Seal.Group.Tier2"), tier2Mods) || anyRendered;
+
+          const visibleCarried = carriedMods.filter(c => matchesQuery(c.title, c.moduleId));
+          if (visibleCarried.length > 0) {
+            anyRendered = true;
+            const group = el("div", null, "cf-seal-group");
+            group.append(
+              el(
+                "h4",
+                `${tf("COLDFISH.Seal.Group.CarryForward", { snapshot: currentAudit?.activeSnapshotId ?? "" })} (${visibleCarried.length})`,
+                "cf-seal-group-title",
+              ),
+            );
+            for (const carried of visibleCarried) {
+              const row = document.createElement("label");
+              row.className = "cf-seal-row";
+              row.setAttribute("data-carry-module-id", carried.moduleId);
+
+              const checkbox = document.createElement("input");
+              checkbox.type = "checkbox";
+              checkbox.setAttribute("data-role", "seal-carry-checkbox");
+              checkbox.setAttribute("data-module-id", carried.moduleId);
+              checkbox.checked = selectedCarryModules.has(carried.moduleId);
+              checkbox.disabled = busyAny;
+              checkbox.addEventListener("change", () => {
+                if (checkbox.checked) {
+                  selectedCarryModules.add(carried.moduleId);
+                } else {
+                  selectedCarryModules.delete(carried.moduleId);
+                }
+                syncSealBtnState();
+              });
+              row.append(checkbox);
+
+              const body = el("div", null, "cf-seal-row-body");
+              const head = el("div", null, "cf-seal-row-head");
+              head.append(
+                el("strong", carried.title),
+                el("span", carried.moduleId, "cf-badge"),
+                el("span", t("COLDFISH.Seal.Badge.Carried"), "cf-thawed-badge"),
+              );
+              body.append(head);
+              body.append(
+                el(
+                  "div",
+                  tf("COLDFISH.Seal.CarriedMeta", {
+                    packs: carried.packCount,
+                    entries: carried.entryCount,
+                  }),
+                  "cf-submeta",
+                ),
+              );
+              if (carried.inboundLiveRefSources.length > 0) {
+                body.append(
+                  el(
+                    "div",
+                    tf("COLDFISH.Seal.Badge.InboundWarning", {
+                      sources: carried.inboundLiveRefSources.join(", "),
+                    }),
+                    "cf-seal-warning",
+                  ),
+                );
+              }
+              row.append(body);
+              group.append(row);
+            }
+            listEl.append(group);
+          }
+
+          anyRendered = appendAuditGroup(t("COLDFISH.Seal.Group.Blocked"), blockedMods, { blocked: true }) || anyRendered;
+
+          if (!anyRendered) {
+            listEl.append(el("div", t("COLDFISH.Seal.Group.NoMatches"), "cf-submeta"));
+          }
+        };
+
+        renderSealModulesList();
+        filterInput.addEventListener("input", () => {
+          sealFilterQuery = filterInput.value;
+          renderSealModulesList();
+        });
+        selTier1Btn.addEventListener("click", () => {
+          selectedFreshModules.clear();
+          selectedCarryModules.clear();
+          for (const rec of tier1Mods) {
+            if (rec.enabledInWorld) selectedFreshModules.add(rec.moduleId);
+          }
+          for (const c of carriedMods) {
+            selectedCarryModules.add(c.moduleId);
+          }
+          renderSealModulesList();
+          syncSealBtnState();
+        });
+        selTier12Btn.addEventListener("click", () => {
+          selectedFreshModules.clear();
+          selectedCarryModules.clear();
+          for (const rec of [...tier1Mods, ...tier2Mods]) {
+            if (rec.enabledInWorld) selectedFreshModules.add(rec.moduleId);
+          }
+          for (const c of carriedMods) {
+            selectedCarryModules.add(c.moduleId);
+          }
+          renderSealModulesList();
+          syncSealBtnState();
+        });
+        selNoneBtn.addEventListener("click", () => {
+          selectedFreshModules.clear();
+          selectedCarryModules.clear();
+          renderSealModulesList();
+          syncSealBtnState();
+        });
+
+        section.append(listEl);
+        sealPane.append(section);
+      });
+
+      const applyTab = (/** @type {"catalog" | "manage" | "seal"} */ tab) => {
+        const nextTab = tab === "seal" && !hasSealFeature() ? "catalog" : tab;
         if (!catalogPane.hidden) {
           savedCatalogScrollTop = readScrollTop(listHost);
         }
@@ -1437,17 +2190,28 @@ export function createColdVaultBrowserAppClass(deps) {
             savedWhitelistScrollTop = readScrollTop(currentWhitelistListEl);
           }
         }
-        this._activeTab = tab;
-        const isCatalog = tab === "catalog";
+        if (!sealPane.hidden) {
+          savedSealScrollTop = readScrollTop(sealPane);
+          if (currentSealListEl) {
+            savedSealListScrollTop = readScrollTop(currentSealListEl);
+          }
+        }
+        this._activeTab = nextTab;
+        const isCatalog = nextTab === "catalog";
+        const isManage = nextTab === "manage";
+        const isSeal = nextTab === "seal";
         catalogTabBtn.classList.toggle("is-active", isCatalog);
-        manageTabBtn.classList.toggle("is-active", !isCatalog);
+        manageTabBtn.classList.toggle("is-active", isManage);
+        sealTabBtn?.classList.toggle("is-active", isSeal);
         catalogTabBtn.setAttribute("aria-pressed", String(isCatalog));
-        manageTabBtn.setAttribute("aria-pressed", String(!isCatalog));
+        manageTabBtn.setAttribute("aria-pressed", String(isManage));
+        sealTabBtn?.setAttribute("aria-pressed", String(isSeal));
         catalogPane.hidden = !isCatalog;
-        managePane.hidden = isCatalog;
+        managePane.hidden = !isManage;
+        sealPane.hidden = !isSeal;
         if (isCatalog) {
           writeScrollTop(listHost, savedCatalogScrollTop);
-        } else {
+        } else if (isManage) {
           renderOffloadViews();
           renderTelemetry();
           renderEcosystemPanel();
@@ -1455,6 +2219,12 @@ export function createColdVaultBrowserAppClass(deps) {
           writeScrollTop(managePane, savedManageScrollTop);
           if (currentWhitelistListEl) {
             writeScrollTop(currentWhitelistListEl, savedWhitelistScrollTop);
+          }
+        } else {
+          renderSealPanel();
+          writeScrollTop(sealPane, savedSealScrollTop);
+          if (currentSealListEl) {
+            writeScrollTop(currentSealListEl, savedSealListScrollTop);
           }
         }
       };
@@ -1495,7 +2265,12 @@ export function createColdVaultBrowserAppClass(deps) {
               notify("error", msg);
             } finally {
               busyOffload = false;
-              if (!this._disposed) renderOffloadViews();
+              if (!this._disposed) {
+                renderOffloadViews();
+                if (this._activeTab === "seal" && lastSealSummary) {
+                  renderSealPanel();
+                }
+              }
             }
           });
           return btn;
@@ -1624,7 +2399,12 @@ export function createColdVaultBrowserAppClass(deps) {
         } catch {
           currentOffloadPlan = null;
         }
-        if (!this._disposed) renderOffloadViews();
+        if (!this._disposed) {
+          renderOffloadViews();
+          if (this._activeTab === "seal" && lastSealSummary) {
+            renderSealPanel();
+          }
+        }
       };
 
       this._setTabImpl = applyTab;
@@ -1644,8 +2424,20 @@ export function createColdVaultBrowserAppClass(deps) {
         await renderCatalogRows({ preserveScroll: true });
       };
 
+      this._resetSealStateImpl = () => {
+        busyAudit = false;
+        busySeal = false;
+        busyArchive = false;
+        sealProgress = null;
+        sealProgressBoxEl = null;
+        sealProgressFillEl = null;
+        sealProgressLabelEl = null;
+        currentSealListEl = null;
+      };
+
       catalogTabBtn.addEventListener("click", () => applyTab("catalog"));
       manageTabBtn.addEventListener("click", () => applyTab("manage"));
+      sealTabBtn?.addEventListener("click", () => applyTab("seal"));
 
       searchInput.addEventListener("input", () => {
         this._filter.text = searchInput.value;
@@ -1785,6 +2577,10 @@ export function createColdVaultBrowserAppClass(deps) {
       super._onClose?.(options);
       this._disposed = true;
       this._switchingSnapshot = false;
+      this._sealAbortController?.abort();
+      this._sealAbortController = null;
+      this._resetSealStateImpl?.();
+      this._resetSealStateImpl = null;
       if (typeof Hooks !== "undefined" && typeof Hooks?.off === "function") {
         for (const [hookName, hookId] of this._hookIds) {
           Hooks.off(hookName, hookId);

@@ -9,6 +9,7 @@ import {
 import { isSupportedThawDocumentType } from "./domain/thaw-prepare.mjs";
 import { DEFAULT_VAULT_STORE_PATH, isValidSnapshotId, normalizeVaultStorePath } from "./domain/vault-contract.mjs";
 import { createColdVaultBrowserAppClass } from "./runtime/browser-app.mjs";
+import { createBrowserSealer } from "./runtime/browser-sealer.mjs";
 import { createEcosystemBridge } from "./runtime/ecosystem-bridge.mjs";
 import { createColdPreviewAppClass } from "./runtime/preview-app.mjs";
 import { createColdThawer } from "./runtime/thawer.mjs";
@@ -16,6 +17,8 @@ import { createVaultClient } from "./runtime/vault-loader.mjs";
 
 /** @typedef {import('../../types/foundry.d.ts').ColdFishModuleApi} ColdFishModuleApi */
 /** @typedef {import('../../types/foundry.d.ts').ColdFishStatus} ColdFishStatus */
+/** @typedef {import('../../types/vault.d.ts').BrowserSealOptions} BrowserSealOptions */
+/** @typedef {import('../../types/vault.d.ts').BrowserSealResult} BrowserSealResult */
 /** @typedef {import('../../types/vault.d.ts').ColdCatalogFacets} ColdCatalogFacets */
 /** @typedef {import('../../types/vault.d.ts').ColdCatalogFilter} ColdCatalogFilter */
 /** @typedef {import('../../types/vault.d.ts').ColdCatalogSearchResult} ColdCatalogSearchResult */
@@ -27,11 +30,14 @@ import { createVaultClient } from "./runtime/vault-loader.mjs";
 /** @typedef {import('../../types/vault.d.ts').ColdSourceDisableResult} ColdSourceDisableResult */
 /** @typedef {import('../../types/vault.d.ts').ColdSourceModuleSnapshot} ColdSourceModuleSnapshot */
 /** @typedef {import('../../types/vault.d.ts').ColdVaultSealedState} ColdVaultSealedState */
+/** @typedef {import('../../types/vault.d.ts').LiveWorldAuditResult} LiveWorldAuditResult */
 /** @typedef {import('../../types/vault.d.ts').LruCacheStats} LruCacheStats */
+/** @typedef {import('../../types/vault.d.ts').SealProgressEvent} SealProgressEvent */
 /** @typedef {import('../../types/vault.d.ts').ThawOptions} ThawOptions */
 /** @typedef {import('../../types/vault.d.ts').ThawPlan} ThawPlan */
 /** @typedef {import('../../types/vault.d.ts').ThawResult} ThawResult */
 /** @typedef {import('../../types/vault.d.ts').VaultManifest} VaultManifest */
+/** @typedef {import('../../types/vault.d.ts').VaultRegistry} VaultRegistry */
 /** @typedef {import('../../types/vault.d.ts').VaultRegistryFetchResult} VaultRegistryFetchResult */
 
 export const MODULE_ID = "cold-fish";
@@ -284,6 +290,31 @@ const coldThawer = createColdThawer({
   localize: (key, data) => localizeKey(key, data),
 });
 
+const browserSealer = createBrowserSealer({
+  vaultClient,
+  resolveActiveSnapshot: () => resolveActiveSnapshot(),
+  getStorePath: () => getNormalizedStorePath(),
+  localize: (key, data) => localizeKey(key, data),
+  onSnapshotActivated: async snapshotId => {
+    vaultClient.clearAllCaches();
+    ecosystemBridge.clearState();
+    const currentOverride = readStringSetting(SETTING_ACTIVE_SNAPSHOT_ID, null);
+    if (currentOverride) {
+      await game.settings?.set(MODULE_ID, SETTING_ACTIVE_SNAPSHOT_ID, "");
+      return;
+    }
+    Hooks.callAll("coldFishSnapshotChanged", {
+      snapshotId,
+      storePath: getNormalizedStorePath(),
+    });
+    if (isReady && canBrowse() && readGlobalSearchPacks().length > 0) {
+      await ecosystemBridge.syncEcosystem().catch(err => {
+        console.warn(`${MODULE_ID} | Ecosystem sync after sealing failed`, err);
+      });
+    }
+  },
+});
+
 /**
  * Return current read-only module status and cache telemetry.
  * @returns {ColdFishStatus}
@@ -356,6 +387,34 @@ export async function activateSnapshot(snapshotId) {
   await game.settings?.set(MODULE_ID, SETTING_ACTIVE_SNAPSHOT_ID, nextValue);
   const resolved = await resolveActiveSnapshot();
   return { snapshotId: resolved.snapshotId };
+}
+
+/**
+ * Run a full GM admission audit against the live world, settings, and active compendiums.
+ * @param {{ onProgress?: (event: SealProgressEvent) => void, signal?: AbortSignal }} [options]
+ * @returns {Promise<LiveWorldAuditResult>}
+ */
+export async function auditLiveWorld(options = {}) {
+  return browserSealer.auditLiveWorld(options);
+}
+
+/**
+ * Seal selected enabled modules (and optional carried-forward cold modules) into a new cold snapshot.
+ * @param {BrowserSealOptions} options
+ * @returns {Promise<BrowserSealResult>}
+ */
+export async function sealColdSnapshot(options) {
+  return browserSealer.sealColdSnapshot(options);
+}
+
+/**
+ * Logically archive (hide) a non-active snapshot from `registry.json`.
+ * @param {string} snapshotId
+ * @param {{ promoteDefaultTo?: string | null }} [options]
+ * @returns {Promise<VaultRegistry>}
+ */
+export async function archiveSnapshot(snapshotId, options = {}) {
+  return browserSealer.archiveSnapshot(snapshotId, options);
 }
 
 /**
@@ -660,12 +719,13 @@ function escapeHtmlText(raw) {
  * @returns {Promise<boolean>}
  */
 async function confirmModalDialog({ title, content, yesLabel, noLabel }) {
-  const v2Confirm =
-    typeof foundry !== "undefined" ? foundry?.applications?.api?.DialogV2?.confirm : undefined;
-  if (typeof v2Confirm === "function") {
+  const DialogV2 =
+    typeof foundry !== "undefined" ? foundry?.applications?.api?.DialogV2 : undefined;
+  if (typeof DialogV2?.confirm === "function") {
     return Boolean(
-      await v2Confirm({
+      await DialogV2.confirm({
         modal: true,
+        rejectClose: false,
         window: { title },
         // Foundry V2 accepts a DOM element at runtime, while fvtt-types models a recursive Partial<HTMLElement>.
         content: /** @type {string} */ (/** @type {unknown} */ (content)),
@@ -885,7 +945,7 @@ export async function disableSealedSourceModules(options = {}) {
 
 /**
  * Open (or focus) the lightweight Cold Fish ApplicationV2 catalog browser and management UI.
- * @param {{ tab?: "catalog" | "manage" }} [options]
+ * @param {{ tab?: "catalog" | "manage" | "seal" }} [options]
  * @returns {Promise<unknown>}
  */
 export async function openBrowser(options = {}) {
@@ -921,6 +981,10 @@ export async function openBrowser(options = {}) {
       disableSealedSourceModules,
       hasModManagerApi: hasActiveModManagerApi,
       promptWorldReload,
+      runLiveAudit: auditLiveWorld,
+      sealColdSnapshot,
+      archiveSnapshot,
+      confirmAction: confirmModalDialog,
     });
     browserAppInstance = new ColdVaultBrowserApp();
   }
@@ -1014,6 +1078,9 @@ export const api = {
   resolveActiveSnapshot,
   listSnapshots,
   activateSnapshot,
+  auditLiveWorld,
+  sealColdSnapshot,
+  archiveSnapshot,
   openBrowser,
   getSealedModules,
   loadSealedModules,

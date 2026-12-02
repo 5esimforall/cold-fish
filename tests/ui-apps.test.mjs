@@ -1625,3 +1625,445 @@ test("ColdVaultBrowserApp and ColdPreviewApp preserve scroll positions on in-pla
     globalThis.DOMParser = prevDOMParser;
   }
 });
+
+test("ColdVaultBrowserApp renders GM-only Seal & Audit tab, progress, quick-select, archive, and _onClose abort", async () => {
+  const { FakeApplicationV2, FakeDOMParser, MockElement } = createMockDomEnv();
+  const prevDoc = globalThis.document;
+  const prevFoundry = globalThis.foundry;
+  const prevHooks = globalThis.Hooks;
+  const prevGame = globalThis.game;
+  const prevDOMParser = globalThis.DOMParser;
+
+  const hooks = new Map();
+  let nextHookId = 1;
+  /** @param {string} tag */
+  const createEl = tag => {
+    const node = new MockElement(tag);
+    /** @type {any} */ (node).scrollTop = 0;
+    return node;
+  };
+  globalThis.document = { createElement: createEl };
+  globalThis.DOMParser = FakeDOMParser;
+  globalThis.Hooks = {
+    on(name, fn) {
+      const id = nextHookId++;
+      const list = hooks.get(name) ?? [];
+      list.push({ id, fn });
+      hooks.set(name, list);
+      return id;
+    },
+    off(name, id) {
+      const list = hooks.get(name) ?? [];
+      hooks.set(name, list.filter(entry => entry.id !== id));
+    },
+    callAll(name, ...args) {
+      for (const entry of hooks.get(name) ?? []) entry.fn(...args);
+      return true;
+    },
+  };
+  const dialogWaitCalls = [];
+  let dialogWaitResult = false;
+  globalThis.foundry = {
+    applications: {
+      api: {
+        ApplicationV2: FakeApplicationV2,
+        DialogV2: {
+          async wait(opts) {
+            dialogWaitCalls.push(opts);
+            return dialogWaitResult;
+          },
+          async confirm(opts) {
+            return this.wait(opts);
+          },
+        },
+      },
+    },
+    utils: { cleanHTML: html => html },
+  };
+  globalThis.game = { modules: new Map() };
+
+  try {
+    let activeSnap = null;
+    let registryActiveSnap = null;
+    const snapshots = [
+      {
+        snapshotId: "vault-old",
+        builtAt: "2026-11-29T00:00:00.000Z",
+        contentHash: "a".repeat(64),
+        moduleCount: 1,
+        packCount: 1,
+        totalEntries: 2,
+        translatedEntries: 0,
+        shardCount: 1,
+        tiers: ["tier1"],
+      },
+      {
+        snapshotId: "vault-older",
+        builtAt: "2026-11-28T00:00:00.000Z",
+        contentHash: "d".repeat(64),
+        moduleCount: 1,
+        packCount: 1,
+        totalEntries: 1,
+        translatedEntries: 0,
+        shardCount: 1,
+        tiers: ["tier1"],
+      },
+    ];
+    let sealCalls = [];
+    let archiveCalls = [];
+    let confirmResult = true;
+    let isGM = true;
+    let auditAborted = false;
+
+    const makeApp = (overrides = {}) =>
+      createColdVaultBrowserAppClass({
+        resolveActiveSnapshot: async () => ({ storePath: "cold-fish", snapshotId: activeSnap }),
+        getSettings: () => ({
+          vaultStorePath: "cold-fish",
+          activeSnapshotId: activeSnap && registryActiveSnap && activeSnap !== registryActiveSnap ? activeSnap : null,
+          cacheBudgetMb: 24,
+          cacheIdleMinutes: 10,
+          allowPlayerBrowse: true,
+        }),
+        listSnapshots: async () => ({
+          ok: true,
+          storePath: "cold-fish",
+          registry: {
+            schemaVersion: 1,
+            activeSnapshotId: registryActiveSnap,
+            updatedAt: "2026-12-01T00:00:00.000Z",
+            snapshots: [...snapshots],
+          },
+        }),
+        activateSnapshot: async id => {
+          activeSnap = id;
+          return { snapshotId: id };
+        },
+        getManifest: async id => ({
+          schemaVersion: 1,
+          snapshotId: id,
+          contentHash: "b".repeat(64),
+          builtAt: "2026-12-01T00:00:00.000Z",
+          createdAt: "2026-12-01T00:00:00.000Z",
+          tiers: ["tier1"],
+          includedModules: ["tier1-book"],
+          packs: [],
+          totalEntries: 5,
+          translatedEntries: 2,
+          shardCount: 1,
+          indexPath: "index/catalog.json",
+          depsPath: "index/deps.json",
+          auditPath: "audit/admission.json",
+          sourceDigests: {},
+        }),
+        getCatalogFacets: async () => ({ modules: ["tier1-book"], collections: [], documentTypes: ["Item"] }),
+        searchCatalog: async () => ({ total: 0, entries: [] }),
+        openPreview: async () => {},
+        thawEntry: async () => ({}),
+        findExistingWorldDocument: () => null,
+        collectThawedSourceUuids: () => new Set(),
+        getCacheStats: () => DEFAULT_CACHE_STATS,
+        pruneCache: () => 0,
+        clearShardCache: () => {},
+        inspectSealedSourceModules: async () => ({
+          snapshotId: activeSnap,
+          totalSealed: 1,
+          alreadyDisabledCount: 0,
+          disableable: [{ id: "tier1-book", title: "Tier 1 Book", packCount: 1, entryCount: 5 }],
+          skipped: [],
+          pendingReload: [],
+          totalPacks: 1,
+          totalEntries: 5,
+        }),
+        disableSealedSourceModules: async () => ({
+          ok: true,
+          cancelled: false,
+          delegated: false,
+          via: "cold-fish-fallback",
+          plan: null,
+          disabledIds: ["tier1-book"],
+          reloaded: false,
+        }),
+        confirmAction: async () => confirmResult,
+        runLiveAudit: async ({ onProgress, signal }) => {
+          signal?.addEventListener("abort", () => {
+            auditAborted = true;
+          });
+          onProgress?.({ phase: "audit", completed: 1, total: 2, currentLabel: "Tier 1 Items" });
+          return {
+            report: {
+              schemaVersion: 1,
+              worldId: "arenae",
+              summary: {
+                worldId: "arenae",
+                totalInstalledModules: 4,
+                totalEnabledModules: 3,
+                totalPackModules: 3,
+                thirdPartyModules: 3,
+                tier1Modules: 1,
+                tier1Packs: 1,
+                tier2Modules: 1,
+                tier2Packs: 1,
+                blockedThirdPartyModules: 1,
+                blockedThirdPartyPacks: 1,
+              },
+              modules: [
+                {
+                  moduleId: "tier1-book",
+                  dirName: "tier1-book",
+                  title: "Tier 1 Book",
+                  version: "1.0.0",
+                  role: "third-party",
+                  enabledInWorld: true,
+                  packCount: 1,
+                  primaryDocs: 5,
+                  packsDirBytes: 0,
+                  docsWithIntraLiveRefs: 0,
+                  intraLiveRefCount: 0,
+                  decision: { eligible: true, tier: "tier1", blockers: [], warnings: [], ignoredProvenanceCount: 0, ignoredCacheCount: 0 },
+                },
+                {
+                  moduleId: "tier2-glue",
+                  dirName: "tier2-glue",
+                  title: "Tier 2 Glue",
+                  version: "1.0.0",
+                  role: "third-party",
+                  enabledInWorld: true,
+                  packCount: 1,
+                  primaryDocs: 3,
+                  packsDirBytes: 0,
+                  docsWithIntraLiveRefs: 0,
+                  intraLiveRefCount: 0,
+                  decision: {
+                    eligible: true,
+                    tier: "tier2",
+                    blockers: [],
+                    warnings: [{ code: "lightweight-glue-script", detail: "Welcome popup only", items: [] }],
+                    ignoredProvenanceCount: 0,
+                    ignoredCacheCount: 0,
+                  },
+                },
+                {
+                  moduleId: "blocked-mod",
+                  dirName: "blocked-mod",
+                  title: "Blocked Mod",
+                  version: "1.0.0",
+                  role: "third-party",
+                  enabledInWorld: true,
+                  packCount: 1,
+                  primaryDocs: 2,
+                  packsDirBytes: 0,
+                  docsWithIntraLiveRefs: 0,
+                  intraLiveRefCount: 0,
+                  decision: {
+                    eligible: false,
+                    tier: "blocked",
+                    blockers: [{ code: "custom-document-types", detail: "Declares Item.boon", items: ["Item.boon"] }],
+                    warnings: [],
+                    ignoredProvenanceCount: 0,
+                    ignoredCacheCount: 0,
+                  },
+                },
+              ],
+            },
+            warnings: [],
+            activeSnapshotId: activeSnap,
+            carriedForwardModules: [
+              { moduleId: "carried-mod", title: "Carried Mod", packCount: 1, entryCount: 4, inboundLiveRefSources: [] },
+            ],
+            suggestedSnapshotId: "vault-2026-12-01",
+          };
+        },
+        sealColdSnapshot: async opts => {
+          sealCalls.push(opts);
+          opts.onProgress?.({ phase: "upload", completed: 2, total: 2, currentLabel: "manifest.json" });
+          activeSnap = opts.snapshotId;
+          registryActiveSnap = opts.snapshotId;
+          const nextEntry = {
+            snapshotId: opts.snapshotId,
+            builtAt: "2026-12-01T00:00:00.000Z",
+            contentHash: "c".repeat(64),
+            moduleCount: opts.moduleIds.length,
+            packCount: 1,
+            totalEntries: 5,
+            translatedEntries: 2,
+            shardCount: 1,
+            tiers: ["tier1"],
+          };
+          snapshots.unshift(nextEntry);
+          return {
+            snapshotId: opts.snapshotId,
+            manifest: {
+              schemaVersion: 1,
+              snapshotId: opts.snapshotId,
+              contentHash: "c".repeat(64),
+              builtAt: "2026-12-01T00:00:00.000Z",
+              createdAt: "2026-12-01T00:00:00.000Z",
+              tiers: ["tier1"],
+              includedModules: opts.moduleIds,
+              packs: [],
+              totalEntries: 5,
+              translatedEntries: 2,
+              shardCount: 1,
+              indexPath: "index/catalog.json",
+              depsPath: "index/deps.json",
+              auditPath: "audit/admission.json",
+              sourceDigests: {},
+            },
+            registry: { schemaVersion: 1, activeSnapshotId: opts.snapshotId, updatedAt: "2026-12-01T00:00:00.000Z", snapshots: [...snapshots] },
+            uploadedFiles: 3,
+            carriedForwardModules: opts.carryForwardModuleIds ?? [],
+            warnings: [],
+          };
+        },
+        archiveSnapshot: async (id, opts) => {
+          archiveCalls.push({ id, opts: opts ?? null });
+          const idx = snapshots.findIndex(s => s.snapshotId === id);
+          if (idx >= 0) snapshots.splice(idx, 1);
+          if (id === registryActiveSnap && opts?.promoteDefaultTo) {
+            registryActiveSnap = opts.promoteDefaultTo;
+          }
+          return {
+            schemaVersion: 1,
+            activeSnapshotId: registryActiveSnap,
+            updatedAt: "2026-12-01T00:00:00.000Z",
+            snapshots: [...snapshots],
+          };
+        },
+        getUser: () => ({ id: isGM ? "gm" : "player", isGM }),
+        localize: key => key,
+        format: (key, data = {}) => `${key}:${JSON.stringify(data)}`,
+        notify() {},
+        ...overrides,
+      });
+
+    // 1. Non-GM player sees 2 tabs and no Seal tab
+    isGM = false;
+    const PlayerApp = makeApp();
+    const playerBrowser = new PlayerApp();
+    await playerBrowser.render(true);
+    assert.equal(playerBrowser.element.querySelectorAll(".cf-tab-btn").length, 2);
+    assert.equal(playerBrowser.element.querySelector("[data-tab='seal']"), null);
+    await playerBrowser.close();
+
+    // 2. GM sees empty-catalog CTA jumping to Seal tab, runs audit, toggles quick-select, and seals
+    isGM = true;
+    const GmApp = makeApp();
+    const gmBrowser = new GmApp();
+    await gmBrowser.render(true);
+    assert.equal(gmBrowser.element.querySelectorAll(".cf-tab-btn").length, 3);
+    const openSealBtn = gmBrowser.element.querySelector("[data-action='open-seal-tab']");
+    assert.ok(openSealBtn);
+    await openSealBtn.trigger("click");
+    assert.equal(gmBrowser.element.querySelector(".cf-seal-pane").hidden, false);
+
+    await gmBrowser.element.querySelector("[data-action='run-live-audit']").trigger("click");
+    const snapInput = gmBrowser.element.querySelector("[data-role='seal-snapshot-id']");
+    assert.equal(snapInput.value, "vault-2026-12-01");
+    assert.equal(gmBrowser.element.querySelectorAll("[data-role='seal-module-checkbox']").length, 3);
+    assert.equal(
+      gmBrowser.element.querySelector("[data-role='seal-module-checkbox'][data-module-id='blocked-mod']").disabled,
+      true,
+    );
+
+    // Quick-select Tier 1 Only excludes tier2-glue
+    await gmBrowser.element.querySelector("[data-action='select-tier1']").trigger("click");
+    assert.equal(
+      gmBrowser.element.querySelector("[data-role='seal-module-checkbox'][data-module-id='tier2-glue']").checked,
+      false,
+    );
+    await gmBrowser.element.querySelector("[data-action='seal-selected-modules']").trigger("click");
+
+    assert.equal(sealCalls.length, 1);
+    assert.deepEqual(sealCalls[0].moduleIds, ["tier1-book"]);
+    assert.deepEqual(sealCalls[0].carryForwardModuleIds, ["carried-mod"]);
+    const postBanner = gmBrowser.element.querySelector(".cf-seal-post-banner");
+    assert.ok(postBanner);
+    assert.ok(postBanner.querySelector("[data-action='offload-sealed-modules']"));
+
+    // 3. Manage tab shows Archive button only on non-active snapshot ("vault-old"), not active ("vault-2026-12-01")
+    await gmBrowser.element.querySelector("[data-tab='manage']").trigger("click");
+    assert.equal(gmBrowser.element.querySelector("[data-action='archive-snapshot'][data-snapshot-id='vault-2026-12-01']"), null);
+    const archiveOldBtn = gmBrowser.element.querySelector("[data-action='archive-snapshot'][data-snapshot-id='vault-old']");
+    assert.ok(archiveOldBtn);
+    await archiveOldBtn.trigger("click");
+    assert.deepEqual(archiveCalls, [{ id: "vault-old", opts: null }]);
+    assert.equal(gmBrowser.element.querySelector("[data-snapshot-id='vault-old']"), null);
+    await gmBrowser.close();
+
+    // 3b. Fallback DialogV2.confirm preserves DialogV2 `this` binding, renders RegistryDefaultBadge, and passes promoteDefaultTo
+    registryActiveSnap = "vault-older";
+    const FallbackDialogApp = makeApp({ confirmAction: null });
+    const dialogBrowser = new FallbackDialogApp({ initialTab: "manage" });
+    await dialogBrowser.render(true);
+    const olderCard = dialogBrowser.element.querySelector("[data-snapshot-id='vault-older']");
+    assert.ok(olderCard);
+    assert.ok(olderCard.textContent.includes("COLDFISH.Browser.Snapshots.RegistryDefaultBadge"));
+    dialogWaitResult = false;
+    await dialogBrowser.element
+      .querySelector("[data-action='archive-snapshot'][data-snapshot-id='vault-older']")
+      .trigger("click");
+    assert.equal(dialogWaitCalls.length, 1);
+    assert.equal(dialogWaitCalls[0].rejectClose, false);
+    assert.deepEqual(archiveCalls, [{ id: "vault-old", opts: null }]);
+
+    dialogWaitResult = true;
+    await dialogBrowser.element
+      .querySelector("[data-action='archive-snapshot'][data-snapshot-id='vault-older']")
+      .trigger("click");
+    assert.equal(dialogWaitCalls.length, 2);
+    assert.deepEqual(archiveCalls, [
+      { id: "vault-old", opts: null },
+      { id: "vault-older", opts: { promoteDefaultTo: "vault-2026-12-01" } },
+    ]);
+    assert.equal(registryActiveSnap, "vault-2026-12-01");
+    assert.equal(dialogBrowser.element.querySelector("[data-snapshot-id='vault-older']"), null);
+    await dialogBrowser.close();
+
+    // 4. Closing while audit is in flight aborts signal cleanly
+    const deferredAudit = createDeferred();
+    const SlowAuditApp = createColdVaultBrowserAppClass({
+      resolveActiveSnapshot: async () => ({ storePath: "cold-fish", snapshotId: null }),
+      getSettings: () => ({ vaultStorePath: "cold-fish", activeSnapshotId: null, cacheBudgetMb: 24, cacheIdleMinutes: 10, allowPlayerBrowse: true }),
+      listSnapshots: async () => ({ ok: true, storePath: "cold-fish", registry: { schemaVersion: 1, activeSnapshotId: null, updatedAt: new Date(0).toISOString(), snapshots: [] } }),
+      activateSnapshot: async () => ({ snapshotId: null }),
+      getManifest: async () => ({}),
+      getCatalogFacets: async () => ({ modules: [], collections: [], documentTypes: [] }),
+      searchCatalog: async () => ({ total: 0, entries: [] }),
+      openPreview: async () => {},
+      thawEntry: async () => ({}),
+      findExistingWorldDocument: () => null,
+      collectThawedSourceUuids: () => new Set(),
+      getCacheStats: () => DEFAULT_CACHE_STATS,
+      pruneCache: () => 0,
+      clearShardCache: () => {},
+      runLiveAudit: async ({ signal }) => {
+        signal?.addEventListener("abort", () => {
+          auditAborted = true;
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          deferredAudit.reject(err);
+        });
+        return deferredAudit.promise;
+      },
+      sealColdSnapshot: async () => ({}),
+      getUser: () => ({ id: "gm", isGM: true }),
+      localize: key => key,
+      format: key => key,
+      notify() {},
+    });
+    auditAborted = false;
+    const slowBrowser = new SlowAuditApp({ initialTab: "seal" });
+    await slowBrowser.render(true);
+    const pendingClick = slowBrowser.element.querySelector("[data-action='run-live-audit']").trigger("click");
+    await slowBrowser.close();
+    await pendingClick;
+    assert.equal(auditAborted, true);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.foundry = prevFoundry;
+    globalThis.Hooks = prevHooks;
+    globalThis.game = prevGame;
+    globalThis.DOMParser = prevDOMParser;
+  }
+});

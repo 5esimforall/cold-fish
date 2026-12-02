@@ -661,3 +661,97 @@ export interface ColdSourceDisableResult {
   disabledIds: string[];
   reloaded: boolean;
 }
+
+export interface LiveAuditWarning {
+  collection: string;
+  error: string;
+}
+
+export interface CarriedForwardModuleSummary {
+  moduleId: string;
+  title: string;
+  packCount: number;
+  entryCount: number;
+  inboundLiveRefSources: string[];
+}
+
+export interface LiveWorldAuditResult {
+  report: VaultAuditReport;
+  warnings: LiveAuditWarning[];
+  activeSnapshotId: string | null;
+  carriedForwardModules: CarriedForwardModuleSummary[];
+  suggestedSnapshotId: string;
+}
+
+export type SealProgressPhase =
+  | "audit"
+  | "read"
+  | "carry-forward"
+  | "assemble"
+  | "upload"
+  | "registry";
+
+export interface SealProgressEvent {
+  phase: SealProgressPhase;
+  completed: number;
+  total: number;
+  currentLabel?: string;
+}
+
+export interface BrowserSealOptions {
+  snapshotId?: string;
+  moduleIds: string[];
+  carryForwardModuleIds?: string[];
+  auditResult?: LiveWorldAuditResult | null;
+  activate?: boolean;
+  onProgress?: (event: SealProgressEvent) => void;
+  signal?: AbortSignal;
+}
+
+export interface BrowserSealResult {
+  snapshotId: string;
+  manifest: VaultManifest;
+  registry: VaultRegistry;
+  uploadedFiles: number;
+  carriedForwardModules: string[];
+  warnings: LiveAuditWarning[];
+}
+
+export interface FoundryFilePickerLike {
+  browse(
+    source: string,
+    target: string,
+    options?: Record<string, unknown>,
+  ): Promise<{ dirs?: string[]; files?: string[] }>;
+  createDirectory(
+    source: string,
+    target: string,
+    options?: Record<string, unknown>,
+  ): Promise<unknown>;
+  upload(
+    source: string,
+    path: string,
+    file: File,
+    body?: Record<string, unknown>,
+    options?: Record<string, unknown>,
+  ): Promise<{ path?: string } | null | undefined>;
+}
+
+export interface VaultDataStore {
+  snapshotExists(snapshotId: string): Promise<boolean>;
+  readRegistry(): Promise<VaultRegistry>;
+  writeSnapshotFile(snapshotId: string, relPath: string, content: string): Promise<void>;
+  writeRegistry(registry: VaultRegistry): Promise<void>;
+}
+
+export interface BrowserSealer {
+  auditLiveWorld(options?: {
+    onProgress?: (event: SealProgressEvent) => void;
+    signal?: AbortSignal;
+  }): Promise<LiveWorldAuditResult>;
+  sealColdSnapshot(options: BrowserSealOptions): Promise<BrowserSealResult>;
+  archiveSnapshot(
+    snapshotId: string,
+    options?: { promoteDefaultTo?: string | null },
+  ): Promise<VaultRegistry>;
+}

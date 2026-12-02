@@ -9,7 +9,8 @@
 | 路径 | 职责 |
 | --- | --- |
 | `module/` | Foundry V13 可安装模块源码（原生 ESM，零构建，含用户文档 [module/README.md](module/README.md)） |
-| `module/scripts/domain/` | 纯领域逻辑（准入判定、LRU 分片缓存、同包引用闭包） |
+| `module/scripts/domain/` | 纯领域逻辑（准入判定、LRU 分片缓存、同包引用闭包、纯 JS SHA-256 与快照装配） |
+| `module/scripts/runtime/` | Foundry V13 运行壳层（冷库加载、只读预览、闭包解冻、FilePicker 存储与界面封存） |
 | `module/tools/` | 随发行包分发的离线准入审计与冷快照构建 CLI（零外部依赖，仅需 Node.js） |
 | `tools/` | 仓库维护脚本（静态校验、共享桥接同步与发行打包，不进入发行包） |
 | `types/` | TypeScript 声明契约（不进入发行包） |
@@ -45,7 +46,8 @@ node tools/fvtt-dev.mjs --world arenae --link cold-fish
 
 可通过合集包侧边栏顶部的**“冷库目录”**按钮、模块设置菜单中的**“打开冷库目录”**，或 `game.modules.get("cold-fish").api` 访问冷库目录、只读预览、缓存控制、闭包解冻与桌边检索白名单：
 
-- `openBrowser(options?)`：打开轻量 `ApplicationV2` 冷库浏览、LRU 缓存观测、全局搜索冷包白名单与 GM 快照切换窗口（目录行支持直接拖拽到角色卡、画布或快捷栏触发自动解冻）
+- `openBrowser(options?)`：打开轻量 `ApplicationV2` 冷库浏览、LRU 缓存观测、全局搜索冷包白名单、GM 快照切换与界面一键封存窗口（支持 `"catalog"` / `"manage"` / `"seal"` 页签，目录行支持直接拖拽到角色卡、画布或快捷栏触发自动解冻）
+- `auditLiveWorld(options?)` / `sealColdSnapshot(options)` / `archiveSnapshot(snapshotId)`：在 Foundry 内全面扫描世界文档、设置与全部热合集准入安全性，采用当前世界生效的 Babele 译文直接经 `FilePicker` 构建/激活不可变冷快照，以及逻辑归档非激活快照（仅 GM + `FILES_UPLOAD`）
 - `listSnapshots()` / `activateSnapshot(snapshotId)` / `resolveActiveSnapshot(snapshotId?)`：读取快照注册表与切换/回退当前激活冷快照
 - `getManifest(snapshotId?)` / `searchCatalog(filter?, options?)` / `getCatalogFacets(options?)` / `getCatalogEntry(uuid, options?)`
 - `getSealedModules()` / `loadSealedModules(options?)`：仅读取激活冷快照 `manifest.json` 汇总各来源模组的封存包与条目统计（供 Mod Manager 被动读取，不拉取大索引）
