@@ -652,11 +652,13 @@ export function createEcosystemBridge(deps) {
   /**
    * Install idempotent `fromDropData` interceptors across supported Foundry document classes
    * for Drop-to-Thaw from Quick Insert, Slow Insert, or Cold Catalog rows.
-   * @returns {number} Number of newly wrapped document classes/targets
+   * With libWrapper active the interceptors are registered as Cold Fish-owned `MIXED` wrappers.
+   * @returns {number} Number of newly intercepted document classes/targets
    */
   function installDropInterceptors() {
     return installDocumentDropInterceptor({
       symbolKey: DROP_SYMBOL_KEY,
+      packageId: PROVIDER_ID,
       documentTypes: SUPPORTED_THAW_DOCUMENT_TYPES,
       getTargets: getDocumentDropTargets,
       match(data) {

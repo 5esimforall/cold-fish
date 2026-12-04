@@ -162,13 +162,15 @@ export interface TruesightPackBridge {
   clear(): void;
 }
 
+export type FromDropDataFn = (
+  data: Record<string, unknown>,
+  options?: Record<string, unknown>,
+) => Promise<unknown>;
+
 export interface DropTargetClassLike {
   documentName?: string;
   implementation?: DropTargetClassLike;
-  fromDropData?: (
-    data: Record<string, unknown>,
-    options?: Record<string, unknown>,
-  ) => Promise<unknown>;
+  fromDropData?: FromDropDataFn;
 }
 
 export interface DropInterceptorContext<TMatch> {
@@ -177,13 +179,44 @@ export interface DropInterceptorContext<TMatch> {
   docType: string;
   matched: TMatch;
   DocumentClass: DropTargetClassLike;
-  originalFromDropData: NonNullable<DropTargetClassLike["fromDropData"]>;
+  originalFromDropData: FromDropDataFn;
+}
+
+/** A libWrapper target path and the document class that owns the wrapped `fromDropData`. */
+export interface LibWrapperDropTarget {
+  target: string;
+  DocumentClass: DropTargetClassLike;
+}
+
+export type LibWrapperFromDropData = (
+  this: DropTargetClassLike,
+  wrapped: FromDropDataFn,
+  data: Record<string, unknown>,
+  options?: Record<string, unknown>,
+) => Promise<unknown>;
+
+/** The subset of the libWrapper API that Bifrost uses. */
+export interface LibWrapperLike {
+  register(
+    packageId: string,
+    target: string,
+    fn: LibWrapperFromDropData,
+    type?: "WRAPPER" | "MIXED" | "OVERRIDE" | "LISTENER",
+  ): unknown;
+  ignore_conflicts?(packageId: string, ignoreIds: string[], targets: string[]): unknown;
 }
 
 export interface DropInterceptorOptions<TMatch> {
   symbolKey: string;
+  /** Foundry package id of the calling module; libWrapper attributes the registration to it. */
+  packageId: string;
   documentTypes: Iterable<string>;
+  /** Targets replaced directly when libWrapper is inactive. */
   getTargets?: (docType: string) => DropTargetClassLike[];
+  /** Targets registered through libWrapper when it is active. */
+  getLibWrapperTargets?: (docType: string) => LibWrapperDropTarget[];
+  /** Resolves the libWrapper API; defaults to the active `lib-wrapper` module. */
+  getLibWrapper?: () => LibWrapperLike | undefined;
   match: (
     data: Record<string, unknown>,
     docType: string,
