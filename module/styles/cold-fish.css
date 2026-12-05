@@ -409,8 +409,7 @@
 }
 
 .cold-fish-browser-root .cf-browser-header,
-.cold-fish-browser-root .cf-section-head,
-.cold-fish-browser-root .cf-pager-bar {
+.cold-fish-browser-root .cf-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;

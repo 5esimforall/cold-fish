@@ -8,6 +8,7 @@ import {
 import { buildColdDragData, formatColdSourceSkipReason, parseGlobalSearchPacks } from "../domain/ecosystem.mjs";
 import { sanitizeMediaPath } from "../domain/preview-model.mjs";
 import { isSupportedThawDocumentType } from "../domain/thaw-prepare.mjs";
+import { createScrollFeed } from "../shared/scroll-feed.mjs";
 import { resolveDataRoute } from "./vault-loader.mjs";
 
 /**
@@ -32,7 +33,8 @@ import { resolveDataRoute } from "./vault-loader.mjs";
  * @typedef {import('../../../types/vault.d.ts').VaultRegistrySnapshotEntry} VaultRegistrySnapshotEntry
  */
 
-const PAGE_SIZE = 50;
+/** Catalog rows fetched per batch; scrolling near the end of the list fetches the next batch. */
+const CATALOG_BATCH_SIZE = 50;
 const SEARCH_DEBOUNCE_MS = 120;
 const WORLD_REFRESH_DEBOUNCE_MS = 60;
 
@@ -329,7 +331,8 @@ export function createColdVaultBrowserAppClass(deps) {
         documentType: null,
         thawedState: "all",
       };
-      this._page = 0;
+      /** @type {import('../../../types/shared/bifrost.d.ts').ScrollFeed | null} */
+      this._catalogFeed = null;
       /** @type {string | null} */
       this._previousSnapshotId = null;
       /** @type {HTMLElement | null} */
@@ -397,7 +400,6 @@ export function createColdVaultBrowserAppClass(deps) {
       let packLabels = new Map();
       /** @type {Set<string>} */
       let thawedUuids = collectThawedSourceUuids();
-      let catalogReqSeq = 0;
       let refreshSeq = 0;
       let busyThawUuid = /** @type {string | null} */ (null);
       /** @type {{ level: "info" | "error", text: string } | null} */
@@ -499,24 +501,7 @@ export function createColdVaultBrowserAppClass(deps) {
 
       const countLine = el("div", "", "cf-catalog-meta");
       const listHost = el("div", null, "cf-catalog-list");
-
-      const pagerBar = el("div", null, "cf-pager-bar");
-      const prevBtn = document.createElement("button");
-      prevBtn.type = "button";
-      prevBtn.className = "cf-btn";
-      prevBtn.setAttribute("data-action", "prev-page");
-      prevBtn.textContent = `← ${t("COLDFISH.Browser.Page.Prev")}`;
-
-      const pageInfo = el("span", "", "cf-page-info");
-
-      const nextBtn = document.createElement("button");
-      nextBtn.type = "button";
-      nextBtn.className = "cf-btn";
-      nextBtn.setAttribute("data-action", "next-page");
-      nextBtn.textContent = `${t("COLDFISH.Browser.Page.Next")} →`;
-
-      pagerBar.append(prevBtn, pageInfo, nextBtn);
-      catalogPane.append(offloadStrip, filterBar, countLine, listHost, pagerBar);
+      catalogPane.append(offloadStrip, filterBar, countLine, listHost);
 
       // Panel 2: Snapshots, Global Search Opt-In & Cache Management
       const managePane = el("div", null, "cf-browser-pane cf-manage-pane");
@@ -1238,11 +1223,273 @@ export function createColdVaultBrowserAppClass(deps) {
       };
 
       /**
+       * Build one catalog row: thumbnail, names and badges, and the preview / open / thaw actions.
+       * @param {ColdIndexEntry} entry
+       * @returns {HTMLElement}
+       */
+      const buildCatalogRow = entry => {
+        const row = el("div", null, "cf-catalog-row");
+        row.setAttribute("data-uuid", entry.uuid);
+        if (isSupportedThawDocumentType(entry.documentType)) {
+          row.draggable = true;
+          row.setAttribute("draggable", "true");
+          row.setAttribute("data-draggable", "true");
+          row.title = t("COLDFISH.Browser.Row.DragHint");
+          row.addEventListener("dragstart", event => {
+            const dt = /** @type {DragEvent} */ (event)?.dataTransfer;
+            if (!dt || typeof dt.setData !== "function") return;
+            const existing = findExistingWorldDocument(entry.uuid, entry.documentType);
+            const dragData = buildColdDragData(entry, resolvedSnapshotId, existing?.document);
+            dt.setData("text/plain", JSON.stringify(dragData));
+            dt.effectAllowed = "copy";
+          });
+        }
+
+        const thumbSrc = mediaUrl(entry.img);
+        if (thumbSrc) {
+          const img = document.createElement("img");
+          img.src = thumbSrc;
+          img.alt = entry.name;
+          img.className = "cf-browser-thumb";
+          img.loading = "lazy";
+          row.append(img);
+        } else {
+          const fallbackIcon = el("div", null, "cf-browser-thumb-placeholder");
+          fallbackIcon.append(el("i", null, iconClassForDocType(entry.documentType)));
+          row.append(fallbackIcon);
+        }
+
+        const mainCol = el("div", null, "cf-browser-entry-main");
+        const titleLine = el("div", null, "cf-browser-entry-title-row");
+        titleLine.append(el("strong", entry.name, "cf-browser-entry-name"));
+        if (entry.originalName && entry.originalName !== entry.name) {
+          titleLine.append(el("span", entry.originalName, "cf-browser-original"));
+        }
+        const thawed = isCatalogEntryThawed(entry, thawedUuids);
+        if (thawed) {
+          titleLine.append(el("span", t("COLDFISH.Thaw.Badge.InWorld"), "cf-thawed-badge"));
+        }
+        mainCol.append(titleLine);
+
+        const metaLine = el("div", null, "cf-badge-row");
+        const packTitle = packLabels.get(entry.collection) ?? entry.collection;
+        metaLine.append(
+          el("span", entry.documentType, "cf-badge"),
+          el("span", packTitle, "cf-badge"),
+          el("span", entry.moduleId, "cf-badge"),
+        );
+        if (entry.deps.length > 0) {
+          metaLine.append(
+            el("span", tf("COLDFISH.Browser.DepsBadge", { count: entry.deps.length }), "cf-badge"),
+          );
+        }
+        mainCol.append(metaLine);
+        row.append(mainCol);
+
+        const actionsCol = el("div", null, "cf-toolbar-actions");
+        const previewBtn = document.createElement("button");
+        previewBtn.type = "button";
+        previewBtn.className = "cf-btn";
+        previewBtn.setAttribute("data-action", "preview");
+        previewBtn.textContent = t("COLDFISH.Browser.Action.Preview");
+        previewBtn.addEventListener("click", async () => {
+          try {
+            await openPreview(entry.uuid, { snapshotId: resolvedSnapshotId });
+            if (this._disposed) return;
+            renderTelemetry();
+          } catch (err) {
+            if (this._disposed) return;
+            const msg = err instanceof Error ? err.message : String(err);
+            statusBanner = { level: "error", text: msg };
+            renderBanner();
+            notify("error", msg);
+          }
+        });
+        actionsCol.append(previewBtn);
+
+        if (thawed) {
+          const openWorldBtn = document.createElement("button");
+          openWorldBtn.type = "button";
+          openWorldBtn.className = "cf-btn";
+          openWorldBtn.setAttribute("data-action", "open-world");
+          openWorldBtn.textContent = t("COLDFISH.Thaw.Button.OpenWorld");
+          openWorldBtn.addEventListener("click", () => {
+            const existing = findExistingWorldDocument(entry.uuid, entry.documentType);
+            const sheet = /** @type {{ sheet?: { render?: (force?: boolean) => unknown } } | null} */ (
+              existing?.document
+            )?.sheet;
+            sheet?.render?.(true);
+          });
+          actionsCol.append(openWorldBtn);
+        }
+
+        const supported = isSupportedThawDocumentType(entry.documentType);
+        const permitted = supported && canThawDocumentType(entry.documentType);
+        const thawBtn = document.createElement("button");
+        thawBtn.type = "button";
+        thawBtn.className = "cf-btn cf-btn-primary";
+        thawBtn.setAttribute("data-action", "thaw");
+        thawBtn.disabled = !permitted || Boolean(busyThawUuid);
+        thawBtn.textContent =
+          busyThawUuid === entry.uuid
+            ? t("COLDFISH.Thaw.Button.Thawing")
+            : t("COLDFISH.Browser.Action.Thaw");
+        if (!supported) {
+          thawBtn.title = tf("COLDFISH.Thaw.UnsupportedReason", { type: entry.documentType });
+        } else if (!permitted) {
+          thawBtn.title = t("COLDFISH.Thaw.Error.PermissionDenied");
+        }
+        thawBtn.addEventListener("click", async () => {
+          if (!permitted || busyThawUuid || this._disposed) return;
+          busyThawUuid = entry.uuid;
+          await renderCatalogRows({ preserveScroll: true });
+          if (this._disposed) {
+            busyThawUuid = null;
+            return;
+          }
+          try {
+            const res = await thawEntry(entry.uuid, {
+              snapshotId: resolvedSnapshotId,
+              openSheet: false,
+            });
+            if (this._disposed) return;
+            thawedUuids = collectThawedSourceUuids();
+            const msg = tf("COLDFISH.Thaw.Success", {
+              created: res.createdCount,
+              reused: res.reusedCount,
+            });
+            statusBanner = { level: "info", text: msg };
+            renderBanner();
+            notify("info", msg);
+          } catch (err) {
+            if (this._disposed) return;
+            const msg = err instanceof Error ? err.message : String(err);
+            statusBanner = { level: "error", text: msg };
+            renderBanner();
+            notify("error", msg);
+          } finally {
+            busyThawUuid = null;
+            if (!this._disposed) {
+              await renderCatalogRows({ preserveScroll: true });
+              if (!this._disposed) {
+                renderTelemetry();
+              }
+            }
+          }
+        });
+        actionsCol.append(thawBtn);
+        row.append(actionsCol);
+        return row;
+      };
+
+      /** Rebuild the catalog list as the empty state for a world without an active snapshot. */
+      const renderNoSnapshotState = () => {
+        if (hasSealFeature()) {
+          const emptyBox = el("div", null, "cf-banner cf-empty-cta");
+          emptyBox.append(
+            el("div", t("COLDFISH.Error.NoActiveSnapshot")),
+            el("div", t("COLDFISH.Browser.EmptySealHint"), "cf-submeta"),
+          );
+          const openSealBtn = document.createElement("button");
+          openSealBtn.type = "button";
+          openSealBtn.className = "cf-btn cf-btn-primary";
+          openSealBtn.setAttribute("data-action", "open-seal-tab");
+          openSealBtn.textContent = t("COLDFISH.Browser.OpenSealTab");
+          openSealBtn.addEventListener("click", () => applyTab("seal"));
+          emptyBox.append(openSealBtn);
+          listHost.replaceChildren(emptyBox);
+        } else {
+          listHost.replaceChildren(el("div", t("COLDFISH.Error.NoActiveSnapshot"), "cf-banner"));
+        }
+      };
+
+      /**
+       * What the next first batch restores: the list scroll offset (kept or reset) and the row action that had focus.
+       * @type {{ preserveScroll: boolean, focusedControl: { uuid: string, action: string } | null }}
+       */
+      let catalogRestore = { preserveScroll: false, focusedControl: null };
+      /** Start of the catalog batch requested last, so a failure knows whether it replaced or extended the list. */
+      let catalogLoadStart = 0;
+
+      /** @param {number} scrollTop */
+      const applyCatalogScroll = scrollTop => {
+        savedCatalogScrollTop = scrollTop;
+        if (!catalogPane.hidden) {
+          writeScrollTop(listHost, scrollTop);
+        }
+      };
+      const restoredCatalogScrollTop = () => (catalogRestore.preserveScroll
+        ? catalogPane.hidden
+          ? savedCatalogScrollTop
+          : readScrollTop(listHost)
+        : 0);
+
+      this._catalogFeed?.dispose();
+      /** Fetches matching catalog entries batch by batch: the first batch replaces the list, later batches append. */
+      const catalogFeed = createScrollFeed({
+        scroller: listHost,
+        batchSize: CATALOG_BATCH_SIZE,
+        load: (start, count) => {
+          catalogLoadStart = start;
+          const snapshotId = resolvedSnapshotId;
+          if (!snapshotId) return { items: [], total: 0 };
+          return searchCatalog({ ...this._filter, limit: count, offset: start }, { snapshotId })
+            .then(result => ({ items: result.entries, total: result.total }));
+        },
+        render: ({ items, start, total }) => {
+          if (this._disposed) return;
+          if (start > 0) {
+            listHost.append(...items.map(buildCatalogRow));
+            return;
+          }
+          const scrollTop = restoredCatalogScrollTop();
+          if (!resolvedSnapshotId) {
+            renderNoSnapshotState();
+            countLine.textContent = "";
+            applyCatalogScroll(scrollTop);
+            return;
+          }
+          if (total === 0) {
+            countLine.textContent = tf("COLDFISH.Browser.CountSummaryZero", { snapshot: resolvedSnapshotId });
+            listHost.replaceChildren(el("div", t("COLDFISH.Browser.NoMatches"), "cf-banner"));
+            applyCatalogScroll(scrollTop);
+            return;
+          }
+          countLine.textContent = tf("COLDFISH.Browser.CountSummary", { total, snapshot: resolvedSnapshotId });
+          listHost.replaceChildren(...items.map(buildCatalogRow));
+          applyCatalogScroll(scrollTop);
+          const { focusedControl } = catalogRestore;
+          if (focusedControl) {
+            const matchingRow = Array.from(listHost.children ?? []).find(
+              child => child.getAttribute?.("data-uuid") === focusedControl.uuid,
+            );
+            const matchingBtn = /** @type {HTMLElement | undefined} */ (
+              matchingRow?.querySelector?.(`[data-action="${focusedControl.action}"]`) ?? undefined
+            );
+            matchingBtn?.focus?.({ preventScroll: true });
+          }
+        },
+        onError: err => {
+          if (this._disposed) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          const banner = el("div", msg, "cf-banner cf-banner-error");
+          if (catalogLoadStart > 0) {
+            listHost.append(banner);
+            return;
+          }
+          listHost.replaceChildren(banner);
+          applyCatalogScroll(restoredCatalogScrollTop());
+        },
+      });
+      this._catalogFeed = catalogFeed;
+
+      /**
+       * Render the catalog from its first batch. A preserved scroll keeps as many rows as are loaded and refocuses the
+       * row action that had focus.
        * @param {{ preserveScroll?: boolean }} [options]
        */
       const renderCatalogRows = async ({ preserveScroll = false } = {}) => {
         if (this._disposed) return;
-        const reqId = ++catalogReqSeq;
         /** @type {{ uuid: string, action: string } | null} */
         let focusedControl = null;
         if (preserveScroll && typeof document !== "undefined" && document.activeElement) {
@@ -1262,259 +1509,8 @@ export function createColdVaultBrowserAppClass(deps) {
             }
           }
         }
-        const initialScrollTop = preserveScroll
-          ? catalogPane.hidden
-            ? savedCatalogScrollTop
-            : readScrollTop(listHost)
-          : 0;
-        const applyCatalogScroll = (/** @type {number} */ scrollTop) => {
-          savedCatalogScrollTop = scrollTop;
-          if (!catalogPane.hidden) {
-            writeScrollTop(listHost, scrollTop);
-          }
-        };
-
-        if (!resolvedSnapshotId) {
-          if (hasSealFeature()) {
-            const emptyBox = el("div", null, "cf-banner cf-empty-cta");
-            emptyBox.append(
-              el("div", t("COLDFISH.Error.NoActiveSnapshot")),
-              el("div", t("COLDFISH.Browser.EmptySealHint"), "cf-submeta"),
-            );
-            const openSealBtn = document.createElement("button");
-            openSealBtn.type = "button";
-            openSealBtn.className = "cf-btn cf-btn-primary";
-            openSealBtn.setAttribute("data-action", "open-seal-tab");
-            openSealBtn.textContent = t("COLDFISH.Browser.OpenSealTab");
-            openSealBtn.addEventListener("click", () => applyTab("seal"));
-            emptyBox.append(openSealBtn);
-            listHost.replaceChildren(emptyBox);
-          } else {
-            listHost.replaceChildren(el("div", t("COLDFISH.Error.NoActiveSnapshot"), "cf-banner"));
-          }
-          applyCatalogScroll(initialScrollTop);
-          countLine.textContent = "";
-          pageInfo.textContent = "0 / 0";
-          prevBtn.disabled = true;
-          nextBtn.disabled = true;
-          return;
-        }
-
-        try {
-          const result = await searchCatalog(
-            {
-              ...this._filter,
-              limit: PAGE_SIZE,
-              offset: this._page * PAGE_SIZE,
-            },
-            { snapshotId: resolvedSnapshotId },
-          );
-          if (this._disposed || reqId !== catalogReqSeq) return;
-
-          const totalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
-          if (this._page >= totalPages) {
-            this._page = Math.max(0, totalPages - 1);
-            if (result.total > 0) {
-              await renderCatalogRows({ preserveScroll: false });
-              return;
-            }
-          }
-
-          const targetScrollTop = preserveScroll
-            ? catalogPane.hidden
-              ? savedCatalogScrollTop
-              : readScrollTop(listHost)
-            : 0;
-
-          if (result.total === 0) {
-            countLine.textContent = tf("COLDFISH.Browser.CountSummaryZero", { snapshot: resolvedSnapshotId });
-            listHost.replaceChildren(el("div", t("COLDFISH.Browser.NoMatches"), "cf-banner"));
-            applyCatalogScroll(targetScrollTop);
-          } else {
-            const from = this._page * PAGE_SIZE + 1;
-            const to = Math.min(result.total, from + result.entries.length - 1);
-            countLine.textContent = tf("COLDFISH.Browser.CountSummary", {
-              total: result.total,
-              from,
-              to,
-              snapshot: resolvedSnapshotId,
-            });
-            listHost.replaceChildren();
-            for (const entry of result.entries) {
-              const row = el("div", null, "cf-catalog-row");
-              row.setAttribute("data-uuid", entry.uuid);
-              if (isSupportedThawDocumentType(entry.documentType)) {
-                row.draggable = true;
-                row.setAttribute("draggable", "true");
-                row.setAttribute("data-draggable", "true");
-                row.title = t("COLDFISH.Browser.Row.DragHint");
-                row.addEventListener("dragstart", event => {
-                  const dt = /** @type {DragEvent} */ (event)?.dataTransfer;
-                  if (!dt || typeof dt.setData !== "function") return;
-                  const existing = findExistingWorldDocument(entry.uuid, entry.documentType);
-                  const dragData = buildColdDragData(entry, resolvedSnapshotId, existing?.document);
-                  dt.setData("text/plain", JSON.stringify(dragData));
-                  dt.effectAllowed = "copy";
-                });
-              }
-
-              const thumbSrc = mediaUrl(entry.img);
-              if (thumbSrc) {
-                const img = document.createElement("img");
-                img.src = thumbSrc;
-                img.alt = entry.name;
-                img.className = "cf-browser-thumb";
-                img.loading = "lazy";
-                row.append(img);
-              } else {
-                const fallbackIcon = el("div", null, "cf-browser-thumb-placeholder");
-                fallbackIcon.append(el("i", null, iconClassForDocType(entry.documentType)));
-                row.append(fallbackIcon);
-              }
-
-              const mainCol = el("div", null, "cf-browser-entry-main");
-              const titleLine = el("div", null, "cf-browser-entry-title-row");
-              titleLine.append(el("strong", entry.name, "cf-browser-entry-name"));
-              if (entry.originalName && entry.originalName !== entry.name) {
-                titleLine.append(el("span", entry.originalName, "cf-browser-original"));
-              }
-              const thawed = isCatalogEntryThawed(entry, thawedUuids);
-              if (thawed) {
-                titleLine.append(el("span", t("COLDFISH.Thaw.Badge.InWorld"), "cf-thawed-badge"));
-              }
-              mainCol.append(titleLine);
-
-              const metaLine = el("div", null, "cf-badge-row");
-              const packTitle = packLabels.get(entry.collection) ?? entry.collection;
-              metaLine.append(
-                el("span", entry.documentType, "cf-badge"),
-                el("span", packTitle, "cf-badge"),
-                el("span", entry.moduleId, "cf-badge"),
-              );
-              if (entry.deps.length > 0) {
-                metaLine.append(
-                  el("span", tf("COLDFISH.Browser.DepsBadge", { count: entry.deps.length }), "cf-badge"),
-                );
-              }
-              mainCol.append(metaLine);
-              row.append(mainCol);
-
-              const actionsCol = el("div", null, "cf-toolbar-actions");
-              const previewBtn = document.createElement("button");
-              previewBtn.type = "button";
-              previewBtn.className = "cf-btn";
-              previewBtn.setAttribute("data-action", "preview");
-              previewBtn.textContent = t("COLDFISH.Browser.Action.Preview");
-              previewBtn.addEventListener("click", async () => {
-                try {
-                  await openPreview(entry.uuid, { snapshotId: resolvedSnapshotId });
-                  if (this._disposed) return;
-                  renderTelemetry();
-                } catch (err) {
-                  if (this._disposed) return;
-                  const msg = err instanceof Error ? err.message : String(err);
-                  statusBanner = { level: "error", text: msg };
-                  renderBanner();
-                  notify("error", msg);
-                }
-              });
-              actionsCol.append(previewBtn);
-
-              if (thawed) {
-                const openWorldBtn = document.createElement("button");
-                openWorldBtn.type = "button";
-                openWorldBtn.className = "cf-btn";
-                openWorldBtn.setAttribute("data-action", "open-world");
-                openWorldBtn.textContent = t("COLDFISH.Thaw.Button.OpenWorld");
-                openWorldBtn.addEventListener("click", () => {
-                  const existing = findExistingWorldDocument(entry.uuid, entry.documentType);
-                  const sheet = /** @type {{ sheet?: { render?: (force?: boolean) => unknown } } | null} */ (
-                    existing?.document
-                  )?.sheet;
-                  sheet?.render?.(true);
-                });
-                actionsCol.append(openWorldBtn);
-              }
-
-              const supported = isSupportedThawDocumentType(entry.documentType);
-              const permitted = supported && canThawDocumentType(entry.documentType);
-              const thawBtn = document.createElement("button");
-              thawBtn.type = "button";
-              thawBtn.className = "cf-btn cf-btn-primary";
-              thawBtn.setAttribute("data-action", "thaw");
-              thawBtn.disabled = !permitted || Boolean(busyThawUuid);
-              thawBtn.textContent =
-                busyThawUuid === entry.uuid
-                  ? t("COLDFISH.Thaw.Button.Thawing")
-                  : t("COLDFISH.Browser.Action.Thaw");
-              if (!supported) {
-                thawBtn.title = tf("COLDFISH.Thaw.UnsupportedReason", { type: entry.documentType });
-              } else if (!permitted) {
-                thawBtn.title = t("COLDFISH.Thaw.Error.PermissionDenied");
-              }
-              thawBtn.addEventListener("click", async () => {
-                if (!permitted || busyThawUuid || this._disposed) return;
-                busyThawUuid = entry.uuid;
-                await renderCatalogRows({ preserveScroll: true });
-                if (this._disposed) {
-                  busyThawUuid = null;
-                  return;
-                }
-                try {
-                  const res = await thawEntry(entry.uuid, {
-                    snapshotId: resolvedSnapshotId,
-                    openSheet: false,
-                  });
-                  if (this._disposed) return;
-                  thawedUuids = collectThawedSourceUuids();
-                  const msg = tf("COLDFISH.Thaw.Success", {
-                    created: res.createdCount,
-                    reused: res.reusedCount,
-                  });
-                  statusBanner = { level: "info", text: msg };
-                  renderBanner();
-                  notify("info", msg);
-                } catch (err) {
-                  if (this._disposed) return;
-                  const msg = err instanceof Error ? err.message : String(err);
-                  statusBanner = { level: "error", text: msg };
-                  renderBanner();
-                  notify("error", msg);
-                } finally {
-                  busyThawUuid = null;
-                  if (!this._disposed) {
-                    await renderCatalogRows({ preserveScroll: true });
-                    if (!this._disposed) {
-                      renderTelemetry();
-                    }
-                  }
-                }
-              });
-              actionsCol.append(thawBtn);
-              row.append(actionsCol);
-              listHost.append(row);
-            }
-            applyCatalogScroll(targetScrollTop);
-            if (focusedControl) {
-              const matchingRow = Array.from(listHost.children ?? []).find(
-                child => child.getAttribute?.("data-uuid") === focusedControl.uuid,
-              );
-              const matchingBtn = /** @type {HTMLElement | undefined} */ (
-                matchingRow?.querySelector?.(`[data-action="${focusedControl.action}"]`) ?? undefined
-              );
-              matchingBtn?.focus?.({ preventScroll: true });
-            }
-          }
-
-          pageInfo.textContent = `${this._page + 1} / ${totalPages}`;
-          prevBtn.disabled = this._page <= 0;
-          nextBtn.disabled = this._page + 1 >= totalPages;
-        } catch (err) {
-          if (this._disposed || reqId !== catalogReqSeq) return;
-          const msg = err instanceof Error ? err.message : String(err);
-          listHost.replaceChildren(el("div", msg, "cf-banner cf-banner-error"));
-          applyCatalogScroll(initialScrollTop);
-        }
+        catalogRestore = { preserveScroll, focusedControl };
+        await catalogFeed.reset({ minCount: preserveScroll ? catalogFeed.loadedCount : 0 });
       };
 
       /**
@@ -1548,7 +1544,6 @@ export function createColdVaultBrowserAppClass(deps) {
             currentFacets = facets;
             packLabels = new Map(manifest.packs.map(p => [p.collection, p.label || p.collection]));
             this._filter = reconcileCatalogFilter(this._filter, facets);
-            this._page = 0;
             if (Boolean(getUser()?.isGM) && typeof inspectSealedSourceModules === "function") {
               try {
                 const nextOffload = await inspectSealedSourceModules({ snapshotId: resolvedSnapshotId });
@@ -1565,7 +1560,6 @@ export function createColdVaultBrowserAppClass(deps) {
             currentFacets = { modules: [], collections: [], documentTypes: [] };
             packLabels = new Map();
             currentOffloadPlan = null;
-            this._page = 0;
           }
         } catch (err) {
           if (this._disposed || reqId !== refreshSeq) {
@@ -2441,7 +2435,6 @@ export function createColdVaultBrowserAppClass(deps) {
 
       searchInput.addEventListener("input", () => {
         this._filter.text = searchInput.value;
-        this._page = 0;
         if (this._searchTimer) clearTimeout(this._searchTimer);
         this._searchTimer = setTimeout(() => {
           this._searchTimer = null;
@@ -2453,27 +2446,23 @@ export function createColdVaultBrowserAppClass(deps) {
       moduleSelect.addEventListener("change", () => {
         this._filter.moduleId = moduleSelect.value || null;
         this._filter.collection = null;
-        this._page = 0;
         populateSelectOptions();
         void renderCatalogRows();
       });
 
       packSelect.addEventListener("change", () => {
         this._filter.collection = packSelect.value || null;
-        this._page = 0;
         void renderCatalogRows();
       });
 
       typeSelect.addEventListener("change", () => {
         this._filter.documentType = typeSelect.value || null;
-        this._page = 0;
         void renderCatalogRows();
       });
 
       thawedSelect.addEventListener("change", () => {
         const val = thawedSelect.value;
         this._filter.thawedState = val === "thawed" || val === "cold" ? val : "all";
-        this._page = 0;
         void renderCatalogRows();
       });
 
@@ -2485,19 +2474,7 @@ export function createColdVaultBrowserAppClass(deps) {
           documentType: null,
           thawedState: "all",
         };
-        this._page = 0;
         populateSelectOptions();
-        void renderCatalogRows();
-      });
-
-      prevBtn.addEventListener("click", () => {
-        if (this._page <= 0) return;
-        this._page -= 1;
-        void renderCatalogRows();
-      });
-
-      nextBtn.addEventListener("click", () => {
-        this._page += 1;
         void renderCatalogRows();
       });
 
@@ -2576,6 +2553,8 @@ export function createColdVaultBrowserAppClass(deps) {
     _onClose(options = {}) {
       super._onClose?.(options);
       this._disposed = true;
+      this._catalogFeed?.dispose();
+      this._catalogFeed = null;
       this._switchingSnapshot = false;
       this._sealAbortController?.abort();
       this._sealAbortController = null;

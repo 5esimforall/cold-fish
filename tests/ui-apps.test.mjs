@@ -1576,11 +1576,28 @@ test("ColdVaultBrowserApp and ColdPreviewApp preserve scroll positions on in-pla
     assert.equal(managePane.scrollTop, 180);
     assert.equal(managePane.querySelector(".cf-whitelist-list").scrollTop, 90);
 
-    // Changing catalog page or filter resets catalog list scroll to 0.
+    // Scrolling to the end of the catalog fetches the next batch and appends it without moving the list.
     await browser.element.querySelector("[data-tab='catalog']").trigger("click");
     assert.equal(listHost.scrollTop, 260);
-    await browser.element.querySelector("[data-action='next-page']").trigger("click");
+    assert.equal(listHost.querySelectorAll(".cf-catalog-row").length, 50);
+    const firstCatalogRow = listHost.querySelector(".cf-catalog-row");
+    listHost.clientHeight = 400;
+    listHost.scrollHeight = 660;
+    await listHost.trigger("scroll");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(listHost.querySelectorAll(".cf-catalog-row").length, 65);
+    assert.equal(listHost.querySelector(".cf-catalog-row"), firstCatalogRow, "appending keeps the rendered rows");
+    assert.equal(listHost.scrollTop, 260);
+    assert.match(browser.element.querySelector(".cf-catalog-meta").textContent, /"total":65/);
+
+    // Changing a catalog filter renders from the first batch and resets list scroll to 0.
+    listHost.scrollHeight = 2000;
+    const typeFilter = browser.element.querySelector("[data-role='type-filter']");
+    typeFilter.value = "Item";
+    await typeFilter.trigger("change");
+    await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(listHost.scrollTop, 0);
+    assert.equal(listHost.querySelectorAll(".cf-catalog-row").length, 50);
     await browser.close();
 
     // PreviewApp preserves scroll on same-item Thaw re-render, and resets when navigating to another UUID.

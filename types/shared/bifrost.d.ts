@@ -224,3 +224,65 @@ export interface DropInterceptorOptions<TMatch> {
   ) => TMatch | null | undefined | false;
   handle: (context: DropInterceptorContext<TMatch>) => Promise<unknown>;
 }
+
+/** One slice of a feed sequence returned by `ScrollFeedOptions.load`. */
+export interface ScrollFeedBatch<T> {
+  /** Items from the requested `start`, at most the requested count. */
+  items: readonly T[];
+  /** Length of the whole sequence. */
+  total: number;
+}
+
+/** A loaded batch handed to `ScrollFeedOptions.render`. */
+export interface ScrollFeedRender<T> {
+  items: readonly T[];
+  /** Sequence index of `items[0]`; `0` replaces everything shown, a later index appends. */
+  start: number;
+  total: number;
+}
+
+/** The scrolling container a feed watches (structurally an `HTMLElement`). */
+export interface ScrollFeedScroller {
+  readonly clientHeight: number;
+  readonly scrollHeight: number;
+  scrollTop: number;
+  getBoundingClientRect?(): { readonly bottom: number };
+  addEventListener?(type: "scroll", listener: () => void, options?: { passive?: boolean }): void;
+  removeEventListener?(type: "scroll", listener: () => void): void;
+}
+
+/** An element inside the scroller whose bottom edge marks the end of the loaded items. */
+export interface ScrollFeedContent {
+  getBoundingClientRect?(): { readonly bottom: number };
+}
+
+export interface ScrollFeedOptions<T> {
+  scroller: ScrollFeedScroller;
+  /** Defaults to the scroller's own content; set it when other content follows the feed inside the scroller. */
+  content?: ScrollFeedContent | null;
+  /** Items per automatic batch; defaults to 50. */
+  batchSize?: number;
+  /** Distance in pixels from the end of the loaded items that triggers the next batch; defaults to 320. */
+  threshold?: number;
+  load(start: number, count: number): ScrollFeedBatch<T> | Promise<ScrollFeedBatch<T>>;
+  render(batch: ScrollFeedRender<T>): void;
+  /** Called when `load` throws or rejects; automatic loading pauses until the next reset or explicit request. */
+  onError?: ((error: unknown) => void) | null;
+}
+
+export interface ScrollFeed {
+  /** Items rendered so far, counted from the start of the sequence. */
+  readonly loadedCount: number;
+  /** Length of the sequence reported by the latest batch. */
+  readonly total: number;
+  /** Whether an asynchronous batch is in flight. */
+  readonly loading: boolean;
+  /** Load the sequence again from its start, rendering at least `minCount` items (rounded up to whole batches). */
+  reset(options?: { minCount?: number }): Promise<void>;
+  /** Load through `index`; resolves `true` when that item is rendered. */
+  ensureLoaded(index: number): Promise<boolean>;
+  /** Re-measure and load more if the end of the loaded items is in reach, e.g. after the container was shown. */
+  check(): void;
+  /** Stop listening and ignore batches still in flight. */
+  dispose(): void;
+}
