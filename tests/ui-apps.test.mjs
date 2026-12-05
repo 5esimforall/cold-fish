@@ -485,6 +485,7 @@ test("ColdPreviewApp guards journal page switches, close mid-showUuid, mid-thaw 
 
     const tabBtns = app.element.querySelectorAll(".cf-tab-btn");
     assert.equal(tabBtns.length, 3);
+    assert.deepEqual(tabBtns.map(b => b.getAttribute("aria-pressed")), ["true", "false", "false"]);
     const bodyHost = app.element.querySelector(".cf-journal-page");
 
     // Click Page 2 (slow), then immediately click Page 3 (fast), then resolve Page 2
@@ -496,6 +497,7 @@ test("ColdPreviewApp guards journal page switches, close mid-showUuid, mid-thaw 
     const titles = bodyHost.querySelectorAll(".cf-panel-title").map(n => n.textContent);
     const richBlocks = bodyHost.querySelectorAll(".cf-rich-html");
     assert.deepEqual(titles, ["Page 3"]);
+    assert.deepEqual(tabBtns.map(b => b.getAttribute("aria-pressed")), ["false", "false", "true"]);
     assert.equal(richBlocks.length, 1);
     assert.ok(richBlocks[0].innerHTML.includes("Third page"));
     assert.ok(!richBlocks[0].innerHTML.includes("Second page"));

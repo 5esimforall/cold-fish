@@ -15,7 +15,7 @@ test("module manifest, styles, and i18n language files match workspace contract"
   assert.equal(manifest.id, "cold-fish");
   assert.equal(manifest.compatibility.minimum, "13");
   assert.equal(manifest.compatibility.maximum, "13");
-  assert.deepEqual(manifest.styles, ["styles/cold-fish.css"]);
+  assert.deepEqual(manifest.styles, ["styles/shared/theme.css", "styles/cold-fish.css"]);
 
   const dnd5eRel = manifest.relationships.systems.find(sys => sys.id === "dnd5e");
   assert.equal(dnd5eRel.compatibility.minimum, "5.3.0");

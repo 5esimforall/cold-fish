@@ -272,6 +272,7 @@ export function createColdVaultBrowserAppClass(deps) {
         await DialogV2.confirm({
           modal: true,
           rejectClose: false,
+          classes: ["cold-fish-dialog", "bifrost-theme"],
           window: { title: options.title },
           content: /** @type {string} */ (/** @type {unknown} */ (options.content)),
           yes: { label: options.yesLabel },
@@ -298,7 +299,7 @@ export function createColdVaultBrowserAppClass(deps) {
   return class ColdVaultBrowserApp extends BaseApp {
     static DEFAULT_OPTIONS = {
       id: "cold-fish-browser",
-      classes: ["cold-fish-app", "cold-fish-browser"],
+      classes: ["cold-fish-app", "cold-fish-browser", "bifrost-theme"],
       window: {
         title: "COLDFISH.Browser.Title",
         icon: "fa-solid fa-snowflake",
@@ -2194,9 +2195,6 @@ export function createColdVaultBrowserAppClass(deps) {
         const isCatalog = nextTab === "catalog";
         const isManage = nextTab === "manage";
         const isSeal = nextTab === "seal";
-        catalogTabBtn.classList.toggle("is-active", isCatalog);
-        manageTabBtn.classList.toggle("is-active", isManage);
-        sealTabBtn?.classList.toggle("is-active", isSeal);
         catalogTabBtn.setAttribute("aria-pressed", String(isCatalog));
         manageTabBtn.setAttribute("aria-pressed", String(isManage));
         sealTabBtn?.setAttribute("aria-pressed", String(isSeal));

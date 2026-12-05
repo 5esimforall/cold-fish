@@ -726,6 +726,7 @@ async function confirmModalDialog({ title, content, yesLabel, noLabel }) {
       await DialogV2.confirm({
         modal: true,
         rejectClose: false,
+        classes: ["cold-fish-dialog", "bifrost-theme"],
         window: { title },
         // Foundry V2 accepts a DOM element at runtime, while fvtt-types models a recursive Partial<HTMLElement>.
         content: /** @type {string} */ (/** @type {unknown} */ (content)),

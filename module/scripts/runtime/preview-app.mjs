@@ -237,7 +237,7 @@ export function createColdPreviewAppClass(deps) {
   return class ColdPreviewApp extends BaseApp {
     static DEFAULT_OPTIONS = {
       id: "cold-fish-preview",
-      classes: ["cold-fish-app", "cold-fish-preview"],
+      classes: ["cold-fish-app", "cold-fish-preview", "bifrost-theme"],
       window: {
         title: "COLDFISH.Preview.Title",
         icon: "fa-solid fa-snowflake",
@@ -649,13 +649,14 @@ export function createColdPreviewAppClass(deps) {
       for (const page of journal.pages) {
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = `cf-tab-btn${page.id === activePage.id ? " is-active" : ""}`;
+        btn.className = "cf-tab-btn";
+        btn.setAttribute("aria-pressed", String(page.id === activePage.id));
         btn.textContent = page.name;
         btn.addEventListener("click", () => {
           this._activePageId = page.id;
           activePage = page;
           for (const child of tabs.children) {
-            child.classList.toggle("is-active", child === btn);
+            child.setAttribute("aria-pressed", String(child === btn));
           }
           void renderActivePage();
         });
@@ -784,12 +785,12 @@ export function createColdPreviewAppClass(deps) {
         const btnHero = document.createElement("button");
         btnHero.type = "button";
         btnHero.textContent = t("COLDFISH.Preview.Scene.ViewBackground");
-        btnHero.className = `cf-tab-btn${this._sceneView === "hero" ? " is-active" : ""}`;
+        btnHero.className = "cf-tab-btn";
 
         const btnThumb = document.createElement("button");
         btnThumb.type = "button";
         btnThumb.textContent = t("COLDFISH.Preview.Scene.ViewThumb");
-        btnThumb.className = `cf-tab-btn${this._sceneView === "thumb" ? " is-active" : ""}`;
+        btnThumb.className = "cf-tab-btn";
 
         const imgWrap = el("div", null, "cf-scene-media");
         const renderImg = () => {
@@ -803,8 +804,8 @@ export function createColdPreviewAppClass(deps) {
             img.className = "cf-scene-image";
             imgWrap.append(img);
           }
-          btnHero.classList.toggle("is-active", this._sceneView === "hero");
-          btnThumb.classList.toggle("is-active", this._sceneView === "thumb");
+          btnHero.setAttribute("aria-pressed", String(this._sceneView === "hero"));
+          btnThumb.setAttribute("aria-pressed", String(this._sceneView === "thumb"));
         };
         btnHero.addEventListener("click", () => {
           this._sceneView = "hero";
