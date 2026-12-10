@@ -12,8 +12,8 @@ importers:
         specifier: ^26.6.11
         version: 26.6.11
       fvtt-types:
-        specifier: github:5esimforall/fvtt-types-v13#v13.351.0
-        version: https://codeload.github.com/5esimforall/fvtt-types-v13/tar.gz/50b183d00e3a7da63aea9faad357ea334021d810(@pixi/constants@7.4.3)(@pixi/graphics@7.4.3(@pixi/core@7.4.3)(@pixi/display@7.4.3(@pixi/core@7.4.3))(@pixi/sprite@7.4.3(@pixi/core@7.4.3)(@pixi/display@7.4.3(@pixi/core@7.4.3))))(@pixi/math@7.4.3)(@pixi/sprite@7.4.3(@pixi/core@7.4.3)(@pixi/display@7.4.3(@pixi/core@7.4.3)))(@pixi/ticker@7.4.3)(typescript@7.0.2)
+        specifier: github:5esimforall/fvtt-types-v13#v13.351.1
+        version: https://codeload.github.com/5esimforall/fvtt-types-v13/tar.gz/1ad39217451e04fab308ee42b7ac6aca37c63ef1(@pixi/constants@7.4.3)(@pixi/graphics@7.4.3(@pixi/core@7.4.3)(@pixi/display@7.4.3(@pixi/core@7.4.3))(@pixi/sprite@7.4.3(@pixi/core@7.4.3)(@pixi/display@7.4.3(@pixi/core@7.4.3))))(@pixi/math@7.4.3)(@pixi/sprite@7.4.3(@pixi/core@7.4.3)(@pixi/display@7.4.3(@pixi/core@7.4.3)))(@pixi/ticker@7.4.3)(typescript@7.0.2)
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -575,9 +575,9 @@ packages:
   function-bind@1.1.2:
     resolution: {integrity: sha512-7XHNxH7qX9xG5mIwxkhumTox/MIRNcOgDrxWsMt2pAr23WHp6MrRlN7FBSFpCpr+oVO0F744iUgR82nJMfG2SA==}
 
-  fvtt-types@https://codeload.github.com/5esimforall/fvtt-types-v13/tar.gz/50b183d00e3a7da63aea9faad357ea334021d810:
-    resolution: {gitHosted: true, integrity: sha512-sVk5quHaF8rgQkv88zyzgtfi8COGtKcL/Wmv0Stpqj/Ma5cwR1xjdFplg+KMLI/fM2UGkaD8j8UFr3NUqX6AoQ==, tarball: https://codeload.github.com/5esimforall/fvtt-types-v13/tar.gz/50b183d00e3a7da63aea9faad357ea334021d810}
-    version: 13.351.0
+  fvtt-types@https://codeload.github.com/5esimforall/fvtt-types-v13/tar.gz/1ad39217451e04fab308ee42b7ac6aca37c63ef1:
+    resolution: {gitHosted: true, integrity: sha512-eQIYsYw36uCsHlgS9HqBQFP6L0ShkbJB6WH299YSR0aVi9YvQrNUWNKF6zFe8SqPSLGYVDKl0E27lbn3Hfc5mw==, tarball: https://codeload.github.com/5esimforall/fvtt-types-v13/tar.gz/1ad39217451e04fab308ee42b7ac6aca37c63ef1}
+    version: 13.351.1
     peerDependencies:
       typescript: '>=5.4'
     peerDependenciesMeta:
@@ -1479,7 +1479,7 @@ snapshots:
 
   function-bind@1.1.2: {}
 
-  fvtt-types@https://codeload.github.com/5esimforall/fvtt-types-v13/tar.gz/50b183d00e3a7da63aea9faad357ea334021d810(@pixi/constants@7.4.3)(@pixi/graphics@7.4.3(@pixi/core@7.4.3)(@pixi/display@7.4.3(@pixi/core@7.4.3))(@pixi/sprite@7.4.3(@pixi/core@7.4.3)(@pixi/display@7.4.3(@pixi/core@7.4.3))))(@pixi/math@7.4.3)(@pixi/sprite@7.4.3(@pixi/core@7.4.3)(@pixi/display@7.4.3(@pixi/core@7.4.3)))(@pixi/ticker@7.4.3)(typescript@7.0.2):
+  fvtt-types@https://codeload.github.com/5esimforall/fvtt-types-v13/tar.gz/1ad39217451e04fab308ee42b7ac6aca37c63ef1(@pixi/constants@7.4.3)(@pixi/graphics@7.4.3(@pixi/core@7.4.3)(@pixi/display@7.4.3(@pixi/core@7.4.3))(@pixi/sprite@7.4.3(@pixi/core@7.4.3)(@pixi/display@7.4.3(@pixi/core@7.4.3))))(@pixi/math@7.4.3)(@pixi/sprite@7.4.3(@pixi/core@7.4.3)(@pixi/display@7.4.3(@pixi/core@7.4.3)))(@pixi/ticker@7.4.3)(typescript@7.0.2):
     dependencies:
       '@codemirror/lang-html': 6.4.12
       '@codemirror/lang-javascript': 6.2.5

@@ -13,7 +13,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
-    "fvtt-types": "github:5esimforall/fvtt-types-v13#v13.351.0",
+    "fvtt-types": "github:5esimforall/fvtt-types-v13#v13.351.1",
     "typescript": "^7.0.2"
   }
 }
